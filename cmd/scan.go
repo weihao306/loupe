@@ -19,13 +19,14 @@ func scan() {
 		Short: `Container scan`,
 		Long: `Examples:
   # Scan a docker container image
-  $ loupe scan docker image nginx:latest
+  $ loupe scan -e docker image nginx:latest
 
   # Scan a containerd container image
-  $ loupe scan containerd image nginx:latest
+  $ loupe scan -e containerd -n k8s.io image nginx:latest
 
-  # Scan a container image with specific host
-  $ DOCKER_HOST=<DOCKER host> loupe scan docker image nginx:latest
+  # Scan a container image with specific host, Obtain host through environment variables
+  $ DOCKER_HOST=<XXX> loupe scan -e docker image nginx:latest
+  $ CONTAINER_SOCK=<XXX> loupe scan -e containerd image nginx:latest
 
   # Scan a container image from a tar archive
   $ loupe scan image -f python.tar
@@ -45,10 +46,11 @@ func scan() {
 		Run: func(cmd *cobra.Command, args []string) {
 
 			ctx := config.Ctx
-			ctx = context.WithValue(ctx, CTX_TAR_TYPE, "image")
-			ctx = context.WithValue(ctx, CTX_OUTPUT, outfile)
-			ctx = context.WithValue(ctx, CTX_SKIP_UPDATE, skipUpdate)
-			ctx = context.WithValue(ctx, CTX_ENGINE, engine)
+			ctx = context.WithValue(ctx, config.CTX_TAR_TYPE, "image")
+			ctx = context.WithValue(ctx, config.CTX_OUTPUT, outfile)
+			ctx = context.WithValue(ctx, config.CTX_SKIP_UPDATE, skipUpdate)
+			ctx = context.WithValue(ctx, config.CTX_ENGINE, engine)
+			ctx = context.WithValue(ctx, config.CTX_NAMESPACE, ctrNamespace)
 
 			if len(args) < 1 && tarFile == "" {
 				fmt.Println("Require at least 1 argument.")
@@ -83,10 +85,11 @@ func scan() {
 		Run: func(cmd *cobra.Command, args []string) {
 
 			ctx := config.Ctx
-			ctx = context.WithValue(ctx, CTX_TAR_TYPE, "container")
-			ctx = context.WithValue(ctx, CTX_OUTPUT, outfile)
-			ctx = context.WithValue(ctx, CTX_SKIP_UPDATE, skipUpdate)
-			ctx = context.WithValue(ctx, CTX_ENGINE, engine)
+			ctx = context.WithValue(ctx, config.CTX_TAR_TYPE, "container")
+			ctx = context.WithValue(ctx, config.CTX_OUTPUT, outfile)
+			ctx = context.WithValue(ctx, config.CTX_SKIP_UPDATE, skipUpdate)
+			ctx = context.WithValue(ctx, config.CTX_ENGINE, engine)
+			ctx = context.WithValue(ctx, config.CTX_NAMESPACE, ctrNamespace)
 
 			if len(args) < 1 && tarFile == "" {
 				fmt.Println("Require at least 1 argument.")
@@ -121,9 +124,9 @@ func scan() {
 		Short: "input from path of filesystem",
 		Run: func(cmd *cobra.Command, args []string) {
 			ctx := config.Ctx
-			ctx = context.WithValue(ctx, CTX_TAR_TYPE, "filesystem")
-			ctx = context.WithValue(ctx, CTX_OUTPUT, outfile)
-			ctx = context.WithValue(ctx, CTX_SKIP_UPDATE, skipUpdate)
+			ctx = context.WithValue(ctx, config.CTX_TAR_TYPE, "filesystem")
+			ctx = context.WithValue(ctx, config.CTX_OUTPUT, outfile)
+			ctx = context.WithValue(ctx, config.CTX_SKIP_UPDATE, skipUpdate)
 
 			if len(args) < 1 {
 				fmt.Println("Require path of filesystem.")
@@ -135,18 +138,20 @@ func scan() {
 		},
 	}
 
-	imageCheck.Flags().StringVarP(&tarFile, ARG_TAR_TYPE, "f", "", "path of tar file")
-	imageCheck.Flags().StringVarP(&outfile, ARG_OUTPUT, "o", ARG_OUTPUT, "output file location")
-	imageCheck.Flags().BoolVar(&skipUpdate, ARG_SKIP_UPDATE, false, "skip the updating")
-	imageCheck.Flags().StringVarP(&engine, ARG_ENGINE, "e", "docker", "contianer engine")
+	imageCheck.Flags().StringVarP(&tarFile, config.ARG_TAR_TYPE, "f", "", "path of tar file")
+	imageCheck.Flags().StringVarP(&outfile, config.ARG_OUTPUT, "o", config.ARG_OUTPUT, "output file location")
+	imageCheck.Flags().BoolVar(&skipUpdate, config.ARG_SKIP_UPDATE, false, "skip the updating")
+	imageCheck.Flags().StringVarP(&engine, config.ARG_ENGINE, "e", "docker", "contianer engine")
+	imageCheck.Flags().StringVarP(&engine, config.ARG_NAMESPACE, "n", "default", "contianerd namespace")
 
-	containerCheck.Flags().StringVarP(&tarFile, ARG_TAR_TYPE, "f", "", "path of tar file")
-	containerCheck.Flags().StringVarP(&outfile, ARG_OUTPUT, "o", "output", "output file location")
-	containerCheck.Flags().BoolVar(&skipUpdate, ARG_SKIP_UPDATE, false, "skip the updating")
-	containerCheck.Flags().StringVarP(&engine, ARG_ENGINE, "e", "docker", "contianer engine")
+	containerCheck.Flags().StringVarP(&tarFile, config.ARG_TAR_TYPE, "f", "", "path of tar file")
+	containerCheck.Flags().StringVarP(&outfile, config.ARG_OUTPUT, "o", "output", "output file location")
+	containerCheck.Flags().BoolVar(&skipUpdate, config.ARG_SKIP_UPDATE, false, "skip the updating")
+	containerCheck.Flags().StringVarP(&engine, config.ARG_ENGINE, "e", "docker", "contianer engine")
+	containerCheck.Flags().StringVarP(&engine, config.ARG_NAMESPACE, "n", "default", "contianerd namespace")
 
-	fileSystemCheck.Flags().BoolVar(&skipUpdate, ARG_SKIP_UPDATE, false, "skip the updating")
-	fileSystemCheck.Flags().StringVarP(&outfile, ARG_OUTPUT, "o", ARG_OUTPUT, "output file location")
+	fileSystemCheck.Flags().BoolVar(&skipUpdate, config.ARG_SKIP_UPDATE, false, "skip the updating")
+	fileSystemCheck.Flags().StringVarP(&outfile, config.ARG_OUTPUT, "o", config.ARG_OUTPUT, "output file location")
 
 	scanCmd.AddCommand(imageCheck)
 	scanCmd.AddCommand(containerCheck)

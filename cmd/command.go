@@ -18,16 +18,17 @@ var (
 		Long:  `Loupe is a static container image analysis of vulnerabilities, support docker and containerd`,
 	}
 
-	tarFile     string
-	nameSpace   string
-	kubeconfig  string
-	bearerToken string
-	serverHost  string
-	outfile     string
-	updateall   bool
-	skipUpdate  bool
-	engine      string
-	insecure    bool
+	tarFile       string
+	ctrNamespace  string // containerd namespace
+	kubeNamespace string // k8s namespace
+	kubeconfig    string
+	bearerToken   string
+	serverHost    string
+	outfile       string
+	updateall     bool
+	skipUpdate    bool
+	engine        string
+	insecure      bool
 )
 
 const versions = "v1.0.0"

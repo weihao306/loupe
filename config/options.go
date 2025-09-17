@@ -1,4 +1,4 @@
-package cmd
+package config
 
 type contextKey string
 
@@ -7,6 +7,7 @@ const (
 	CTX_OUTPUT      contextKey = "output"
 	CTX_SKIP_UPDATE contextKey = "skip"
 	CTX_ENGINE      contextKey = "engine"
+	CTX_NAMESPACE   contextKey = "namespace"
 )
 
 const (
@@ -14,4 +15,10 @@ const (
 	ARG_OUTPUT      = "output"
 	ARG_SKIP_UPDATE = "skip"
 	ARG_ENGINE      = "engine"
+	ARG_NAMESPACE   = "namespace"
+)
+
+const (
+	ENGINE_DOCKER     = "docker"
+	ENGINE_CONTAINERD = "containerd"
 )
