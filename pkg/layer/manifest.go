@@ -1,6 +1,10 @@
 package layer
 
 import (
+	"archive/tar"
+	"bytes"
+	"context"
+
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
@@ -104,4 +108,12 @@ type ImageProperties struct {
 type AttestationProperties struct {
 	// For is the digest of the image manifest that this attestation is for.
 	For digest.Digest `json:"For"`
+}
+
+func (m *Manifest) GetLayers(ctx context.Context, tarReader *tar.Reader, tempPath string) error {
+	return nil
+}
+
+func (m *Manifest) File(file string) (*bytes.Buffer, error) {
+	return nil, nil
 }

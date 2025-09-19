@@ -4,17 +4,10 @@ import (
 	"archive/tar"
 	"io"
 	"log"
+	"loupe/tools"
 	"os"
 	"path/filepath"
 )
-
-func exists(path string) bool {
-	_, err := os.Stat(path)
-	if err != nil {
-		return os.IsExist(err)
-	}
-	return true
-}
 
 // Walk ignore the file which is vert large
 func Walk(tarReader *tar.Reader, path string) error {
@@ -32,7 +25,7 @@ func Walk(tarReader *tar.Reader, path string) error {
 
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if !exists(extractFile) {
+			if !tools.FileExist(extractFile) {
 				if err := os.MkdirAll(extractFile, 0775); err != nil {
 					return err
 				}
