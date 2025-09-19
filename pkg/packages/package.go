@@ -2,8 +2,10 @@ package packages
 
 import (
 	"context"
+	"log"
 	"loupe/pkg/distribution"
 	"loupe/pkg/layer"
+	"strings"
 )
 
 type Packages struct {
@@ -37,6 +39,23 @@ type Other struct {
 	Desc  string  `json:"description"`
 }
 
-func (s *Packages) GetApp(ctx context.Context) error {
+var (
+	rpmId = []string{"centos", "rhel", "ol"}
+)
+
+func (s *Packages) GetAppPack(ctx context.Context) error {
+	m := s.Mani
+	s.Packs = []*Package{}
+	for _, r := range rpmId {
+		if strings.ToLower(s.OsRelease.OID) == r {
+			err := s.getRpmPacks(ctx)
+			if err != nil {
+				log.Printf("Get rpm packages failed: %v", err)
+				return err
+			}
+			return nil
+		}
+	}
+
 	return nil
 }

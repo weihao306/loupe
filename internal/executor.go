@@ -11,6 +11,7 @@ import (
 	"loupe/pkg/layer"
 	"loupe/pkg/packages"
 	"loupe/pkg/vulnlib"
+	"os"
 	"sync"
 )
 
@@ -66,7 +67,7 @@ func DoScan(ctx context.Context, tarFile string, tarIO []io.ReadCloser) {
 	}
 
 	packs := vulns.Packs
-	err := packs.GetApp(ctx)
+	err := packs.GetAppPack(ctx)
 	if err != nil {
 		log.Printf("package error %v", err)
 	}
@@ -80,6 +81,30 @@ func DoScan(ctx context.Context, tarFile string, tarIO []io.ReadCloser) {
 	if ctx.Value(config.CTX_TAR_TYPE).(string) == "filesystem" {
 		goto rep
 	}
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if len(tarIO) > 0 {
+			for _, f := range tarIO {
+				f.Close()
+			}
+		}
+
+		// Check directory is legal
+		pwd, err := os.Getwd()
+		if err != nil {
+			log.Printf("failed to remove %s : %v", m.Localpath, err)
+		}
+		if pwd == m.Localpath {
+			return
+		}
+
+		err = os.RemoveAll(m.Localpath)
+		if err != nil {
+			log.Printf("failed to remove %s : %v", m.Localpath, err)
+		}
+	}()
 
 rep:
 	err = report.ResolveAnalysisData(ctx, scanner)
