@@ -59,7 +59,7 @@ func TarFromContainerd(ctx context.Context, ID string) ([]io.ReadCloser, error) 
 
 	c := ContainerdApi{
 		client:    client,
-		namespace: ctx.Value(config.ARG_NAMESPACE).(string),
+		namespace: ctx.Value(config.CTX_NAMESPACE).(string),
 	}
 
 	var tarFile []io.ReadCloser

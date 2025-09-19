@@ -29,14 +29,14 @@ func DoScan(ctx context.Context, tarFile string, tarIO []io.ReadCloser) {
 	var m *layer.Manifest
 
 	// Get vulnerability database
-	if !ctx.Value("skip").(bool) {
+	if !ctx.Value(config.CTX_SKIP_UPDATE).(bool) {
 		err := vulnlib.Fetch(ctx)
 		if err != nil {
 			log.Printf("failed to get vulnerability database")
 		}
 	}
 
-	if ctx.Value(config.ARG_TAR_TYPE).(string) == "filesystem" {
+	if ctx.Value(config.CTX_TAR_TYPE).(string) == "filesystem" {
 		log.Print(config.Green("Begin to analyze the layer"))
 		// Extract tar file to local folder
 		var err error
