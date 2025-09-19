@@ -1,9 +1,7 @@
 package analyzer
 
-import "loupe/pkg/inspector"
-
-type Scanner struct {
-	DApi           inspector.DockerApi
+type Scanner[T any] struct {
+	Client         T // containerd or docker client
 	VulnContainers []*container
 
 	EngineVersion string

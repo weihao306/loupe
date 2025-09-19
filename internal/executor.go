@@ -6,12 +6,23 @@ import (
 	"log"
 	"loupe/config"
 	"loupe/internal/report"
+	"loupe/internal/vulnscan"
 	"loupe/pkg/distribution"
 	"loupe/pkg/layer"
 	"loupe/pkg/packages"
 	"loupe/pkg/vulnlib"
 	"sync"
 )
+
+type Vuln struct {
+	Scan vulnscan.Scanner
+	// get layer information
+	Mani *layer.Manifest
+	// get os release
+	OsRelease *distribution.OsVersion
+	// list all installed packages
+	Packs *packages.Packages
+}
 
 func DoScan(ctx context.Context, tarFile string, tarIO []io.ReadCloser) {
 	var wg sync.WaitGroup
