@@ -40,7 +40,7 @@ type Other struct {
 }
 
 var (
-	rpmId = []string{"centos", "rhel", "ol"}
+	rpmId = []string{"centos", "rhel", "suse", "fedora"}
 )
 
 func (s *Packages) GetAppPack(ctx context.Context) error {
@@ -56,6 +56,33 @@ func (s *Packages) GetAppPack(ctx context.Context) error {
 			return nil
 		}
 	}
+	rd, err := m.File("var/lib/dpkg/status")
+	if err != nil {
+		log.Printf("Dpkg get failed, error: %v", err)
+	}
+	dpkg := rd.String()
+	if dpkg != "" {
+		err = s.getAptPacks(ctx, dpkg)
+		log.Printf("Apt package get failed, error: %v", err)
+	}
+	rd, err = m.File("lib/apk/db/installed")
+	if err != nil {
+		log.Printf("Apk get failed, error: %v", err)
+	}
+	apk := rd.String()
+	if apk != "" {
+		err = s.getAlpinePacks(ctx, apk)
+		log.Printf("Alpine package get failed, error: %v", err)
+	}
 
-	return nil
+	rd, err = m.File("var/log/pacman.log")
+	if err != nil {
+		log.Printf("Pacman get failed, error: %v", err)
+	}
+	pacman := rd.String()
+	if pacman != "" {
+		err = s.getPacmanPacks(ctx, pacman)
+	}
+
+	return err
 }

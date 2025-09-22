@@ -4,6 +4,8 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"io/fs"
+	"os"
 
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -114,6 +116,55 @@ func (m *Manifest) GetLayers(ctx context.Context, tarReader *tar.Reader, tempPat
 	return nil
 }
 
+/*
+*
+读取指定文件内容
+该函数通过遍历当前目录来查找指定文件并读取其内容。文件内容将被存储在bytes.Buffer中返回。
+参数:
+
+	file string - 要读取的文件路径（相对于当前目录）
+
+返回值:
+
+	*bytes.Buffer - 包含文件内容的字节缓冲区
+	error - 如果发生错误，返回错误信息
+
+注意事项:
+  - file参数是相对路径
+  - 如果文件不存在或访问被拒绝，返回错误
+  - 该函数会遍历当前目录下的所有文件
+  - 读取文件时会阻塞，直到读取完成或发生错误
+
+示例:
+
+	content, err := manifest.File("example.txt")
+	if err != nil {
+	    // 处理错误
+	    return
+	}
+	// 处理读取到的内容
+	fmt.Printf("File content: %s", content.String())
+*/
 func (m *Manifest) File(file string) (*bytes.Buffer, error) {
-	return nil, nil
+	fsys := os.DirFS(m.Localpath)
+	buf := []byte{}
+	if err := fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if path == file {
+			buf, err = fs.ReadFile(fsys, path)
+			if err != nil {
+				return err
+			}
+			return nil
+		}
+		return nil
+	}); err != nil {
+		return bytes.NewBuffer(buf), err
+	}
+	return bytes.NewBuffer(buf), nil
 }
