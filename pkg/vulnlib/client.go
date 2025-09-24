@@ -1,6 +1,7 @@
 package vulnlib
 
 import (
+	"context"
 	"database/sql"
 	"net/http"
 )
@@ -43,4 +44,8 @@ type vuln struct {
 	cveID       string
 	reference   string
 	source      string
+}
+
+func Fetch(ctx context.Context) error {
+	return nil
 }

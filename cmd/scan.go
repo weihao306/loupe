@@ -38,7 +38,10 @@ func scan() {
   $ loupe scan container -f nginx.tar
 
   # Scan a filesystem
-  $ loupe scan fs filepath/`}
+  $ loupe scan fs filepath/
+  
+  # If you need to specify the directory for storing vulnerability data, you can set it via environment variables
+  $ LOUPE_DATA=<XXX> loupe scan -e docker image nginx:latest`}
 
 	imageCheck := &cobra.Command{
 		Use:   "image",

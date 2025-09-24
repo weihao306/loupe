@@ -22,3 +22,7 @@ const (
 	ENGINE_DOCKER     = "docker"
 	ENGINE_CONTAINERD = "containerd"
 )
+
+const (
+	ENV_VULN_DIR = "LOUPE_DATA"
+)
