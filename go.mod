@@ -3,6 +3,7 @@ module loupe
 go 1.24.0
 
 require (
+	github.com/BurntSushi/toml v1.5.0
 	github.com/containerd/containerd v1.7.28
 	github.com/docker/docker v28.4.0+incompatible
 	github.com/fatih/color v1.18.0

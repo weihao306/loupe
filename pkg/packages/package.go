@@ -79,5 +79,7 @@ func (s *Packages) GetAppPack(ctx context.Context) error {
 		err = s.getPacmanPacks(ctx, pacman)
 	}
 
+	err = s.getSitePacks(ctx)
+
 	return err
 }

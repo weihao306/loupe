@@ -50,6 +50,11 @@ func (ps *Scanner) Scan(ctx context.Context, m *layer.Manifest, p *packages.Pack
 		log.Printf("failed to check package's version")
 	}
 
+	err = ps.checkPythonModule(ctx, p.PythonPacks, m)
+	if err != nil {
+		log.Printf("failed to check python module")
+	}
+
 	return nil
 }
 
@@ -97,6 +102,11 @@ func (ps *Scanner) checkPackageVersion(ctx context.Context, packs []*packages.Pa
 	}
 
 	ps.Vulns = append(ps.Vulns, packVuln...)
+
+	return nil
+}
+
+func (ps *Scanner) checkPythonModule(ctx context.Context, pys []*packages.Python, m *layer.Manifest) error {
 
 	return nil
 }
