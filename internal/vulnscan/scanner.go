@@ -57,6 +57,11 @@ func (ps *Scanner) Scan(ctx context.Context, m *layer.Manifest, p *packages.Pack
 		log.Printf("failed to check python module")
 	}
 
+	err = ps.checkNpmModule(ctx, p.NodePacks)
+	if err != nil {
+		log.Printf("failed to check node module")
+	}
+
 	return nil
 }
 
@@ -198,6 +203,52 @@ func (ps *Scanner) checkPythonModule(ctx context.Context, pys []*packages.Python
 			}
 		}
 	}
+	return nil
+}
+
+func (ps *Scanner) checkNpmModule(ctx context.Context, nodes []*packages.Node) error {
+	npmVuln := []*vulnComponent{}
+
+	for _, node := range nodes {
+		for _, npm := range node.NPMS {
+			rows, err := ps.VulnDB.QueryVulnByName(strings.ToLower(npm.Name))
+			if err != nil {
+				continue
+			}
+			if vs, vuln := compareVersion(rows, npm.Version, "Node", []string{"node.js"}); vuln {
+				for _, v := range vs {
+					v.Name = fmt.Sprintf("%s - %s", node.Version, npm.Name)
+				}
+
+				sortSeverity(vs)
+				npmVuln = append(npmVuln, vs...)
+			}
+			if sus := packages.NpmMatch(npm.Name); sus.Types != 0 {
+				vuln := &vulnComponent{
+					Name:              fmt.Sprintf("%s - %s", node.Version, npm.Name),
+					Level:             "medium",
+					Score:             7.5,
+					Type:              "Node",
+					CurrentVersion:    npm.Version,
+					VulnerableVersion: "-",
+				}
+				switch sus.Types {
+				case 1:
+					vuln.Desc = fmt.Sprintf("Suspicious malicious package, "+
+						"compared name: %s", sus.OriginPack)
+				case 2:
+					vuln.Desc = fmt.Sprintf("Detect the node malware,"+
+						"origin package name is: %s", sus.OriginPack)
+
+				default:
+					// ignore
+				}
+
+				npmVuln = append(npmVuln, vuln)
+			}
+		}
+	}
+	ps.Vulns = append(ps.Vulns, npmVuln...)
 	return nil
 }
 

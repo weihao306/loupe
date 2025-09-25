@@ -1,5 +1,7 @@
 package packages
 
+import "strings"
+
 type NPM struct {
 	Name    string `json:"name"`
 	Version string `json:"version"`
@@ -8,4 +10,31 @@ type NPM struct {
 type Node struct {
 	Version string `json:"version"`
 	NPMS    []*NPM `json:"NPMS"`
+}
+
+var (
+	npms = []string{"pug", "axios", "typescript", "mongodb", "lodash", "Mongoose", "redux", "osenv",
+		"jest", "qs", "rxjs", "fs-extra", "ua-parser-js", "koa", "express", "d3", "express", "http-proxy",
+		"Fastify", "socket.io", "dotenv", "async", "mssql", "cross-env", "redis", "nedb", "fusion", "asynckit",
+		"run-async", "core-js"}
+)
+
+func NpmMatch(pack string) Suspicion {
+	t := Suspicion{
+		Types: Unknown,
+	}
+
+	// filter the origin packages
+	for _, npm := range npms {
+		if pack == strings.ToLower(npm) {
+			return t
+		}
+	}
+
+	if p := confusionCheck(pack, npms); p != "" {
+		t.Types = Confusion
+		t.OriginPack = p
+	}
+
+	return t
 }
