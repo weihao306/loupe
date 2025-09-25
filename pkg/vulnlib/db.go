@@ -104,3 +104,37 @@ func (cli *Client) QueryVulnByName(name string) ([]*DBRow, error) {
 
 	return dbRows, nil
 }
+
+func (cli *Client) QueryVulnByCVEID(cveid string) ([]*DBRow, error) {
+
+	dbRows := []*DBRow{}
+
+	sqlRow := `SELECT * FROM vulns WHERE cveid = ?`
+	rows, err := cli.DB.Query(sqlRow, cveid)
+
+	if err != nil {
+		return dbRows, err
+	}
+
+	defer rows.Close()
+
+	for rows.Next() {
+		r := &DBRow{}
+		err = rows.Scan(&r.Id, &r.Hash, &r.VulnName,
+			&r.MaxVersion, &r.MinVersion, &r.Description,
+			&r.Level, &r.CVEID, &r.PublishDate,
+			&r.Component, &r.Score, &r.Source)
+
+		if err != nil || r.MaxVersion == "*" || r.MaxVersion == "-" {
+			continue
+		}
+
+		dbRows = append(dbRows, r)
+	}
+
+	if err = rows.Err(); err != nil {
+		return dbRows, err
+	}
+
+	return dbRows, nil
+}

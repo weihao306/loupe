@@ -26,3 +26,5 @@ const (
 const (
 	ENV_VULN_DIR = "LOUPE_DATA"
 )
+
+var RPM_OSID = []string{"centos", "rhel", "suse", "fedora"}

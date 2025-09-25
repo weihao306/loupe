@@ -3,8 +3,10 @@ package packages
 import (
 	"context"
 	"log"
+	"loupe/config"
 	"loupe/pkg/distribution"
 	"loupe/pkg/layer"
+	"slices"
 	"strings"
 )
 
@@ -39,21 +41,14 @@ type Other struct {
 	Desc  string  `json:"description"`
 }
 
-var (
-	rpmId = []string{"centos", "rhel", "suse", "fedora"}
-)
-
 func (s *Packages) GetAppPack(ctx context.Context) error {
 	m := s.Mani
 	s.Packs = []*Package{}
-	for _, r := range rpmId {
-		if strings.ToLower(s.OsRelease.OID) == r {
-			err := s.getRpmPacks(ctx)
-			if err != nil {
-				log.Printf("Get rpm packages failed: %v", err)
-				return err
-			}
-			return nil
+
+	if slices.Contains(config.RPM_OSID, strings.ToLower(s.OsRelease.OID)) {
+		err := s.getRpmPacks(ctx)
+		if err != nil {
+			log.Printf("Get rpm packages failed: %v", err)
 		}
 	}
 	rd, err := m.File("var/lib/dpkg/status")

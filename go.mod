@@ -6,6 +6,8 @@ require (
 	github.com/containerd/containerd v1.7.28
 	github.com/docker/docker v28.4.0+incompatible
 	github.com/fatih/color v1.18.0
+	github.com/hashicorp/go-version v1.7.0
+	github.com/knqyf263/go-rpm-version v0.0.0-20240918084003-2afd7dc6a38f
 	github.com/knqyf263/go-rpmdb v0.1.1
 	github.com/opencontainers/go-digest v1.0.0
 	github.com/opencontainers/image-spec v1.1.1
