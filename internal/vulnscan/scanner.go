@@ -2,11 +2,13 @@ package vulnscan
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"loupe/config"
 	"loupe/pkg/layer"
 	"loupe/pkg/packages"
 	"loupe/pkg/vulnlib"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -107,7 +109,95 @@ func (ps *Scanner) checkPackageVersion(ctx context.Context, packs []*packages.Pa
 }
 
 func (ps *Scanner) checkPythonModule(ctx context.Context, pys []*packages.Python, m *layer.Manifest) error {
+	pyVuln := []*vulnComponent{}
 
+	for _, py := range pys {
+		// Check the pth file in site-packages
+		sitePackagePath := filepath.Join(m.Localpath, py.SitePath)
+		for _, p := range packages.ListPythonPth(sitePackagePath) {
+			filename := filepath.Join(sitePackagePath, p)
+			if sus := packages.PyMalwareScan(filename); sus.Types != 0 {
+				vuln := &vulnComponent{
+					Name:              fmt.Sprintf("%s - %s", py.Version, py.SitePath),
+					Level:             "high",
+					Score:             9.5,
+					Type:              "Python",
+					CurrentVersion:    py.Version,
+					VulnerableVersion: "-",
+					Desc: fmt.Sprintf("Malicious package is detected in '%s', "+
+						"%s", strings.TrimPrefix(filename, m.Localpath),
+						sus.OriginPack),
+				}
+
+				pyVuln = append(pyVuln, vuln)
+			}
+		}
+
+		for _, si := range py.SitePacks {
+			// Get setup.py of python package
+			sites := filepath.Join(m.Localpath, py.SitePath, si.Name)
+			if py.SitePath == "poetry" {
+				goto checkVersion
+			}
+			for _, p := range packages.ListPythonSitePack(sites) {
+				filename := filepath.Join(sites, p)
+				if sus := packages.PyMalwareScan(filename); sus.Types != 0 {
+					vuln := &vulnComponent{
+						Name:              fmt.Sprintf("%s - %s", py.Version, si.Name),
+						Level:             "high",
+						Score:             8.5,
+						Type:              "Python",
+						CurrentVersion:    si.Version,
+						VulnerableVersion: "-",
+						Desc: fmt.Sprintf("Malicious package is detected in '%s', "+
+							"%s", strings.TrimPrefix(filename, m.Localpath),
+							sus.OriginPack),
+					}
+
+					pyVuln = append(pyVuln, vuln)
+
+					goto checkVersion
+				}
+			}
+		checkVersion:
+			rows, err := ps.VulnDB.QueryVulnByName(strings.ToLower(si.Name))
+			if err != nil {
+				continue
+			}
+
+			if vs, vuln := compareVersion(rows, si.Version, "Python", []string{"*", "python"}); vuln {
+				for _, v := range vs {
+					v.Name = fmt.Sprintf("%s - %s", py.Version, si.Name)
+				}
+
+				sortSeverity(vs)
+				pyVuln = append(pyVuln, vs...)
+			}
+
+			if sus := packages.PyMatch(si.Name); sus.Types != 0 {
+				vuln := &vulnComponent{
+					Name:              fmt.Sprintf("%s - %s", py.Version, si.Name),
+					Level:             "medium",
+					Score:             7.5,
+					Type:              "Python",
+					CurrentVersion:    si.Version,
+					VulnerableVersion: "-",
+				}
+				switch sus.Types {
+				case 1:
+					vuln.Desc = fmt.Sprintf("Suspicious malicious package, "+
+						"compared name: %s", sus.OriginPack)
+				case 2:
+					vuln.Desc = fmt.Sprintf("Detect the pypi malware,"+
+						"origin package name is: %s", sus.OriginPack)
+				default:
+					// ignore
+				}
+
+				pyVuln = append(pyVuln, vuln)
+			}
+		}
+	}
 	return nil
 }
 
