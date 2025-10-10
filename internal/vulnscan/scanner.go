@@ -72,6 +72,11 @@ func (ps *Scanner) Scan(ctx context.Context, m *layer.Manifest, p *packages.Pack
 		log.Printf("failed to check java")
 	}
 
+	err = ps.checkPHPPacks(ctx, p.PHPPacks)
+	if err != nil {
+		log.Printf("failed to check php packs")
+	}
+
 	return nil
 }
 
@@ -213,6 +218,7 @@ func (ps *Scanner) checkPythonModule(ctx context.Context, pys []*packages.Python
 			}
 		}
 	}
+	ps.Vulns = append(ps.Vulns, pyVuln...)
 	return nil
 }
 
@@ -263,11 +269,8 @@ func (ps *Scanner) checkNpmModule(ctx context.Context, nodes []*packages.Node) e
 }
 
 func (ps *Scanner) checkGoMod(ctx context.Context, gobins []*packages.GOBIN) error {
-
 	goVuln := []*vulnComponent{}
-
 	for _, gobin := range gobins {
-
 		for _, mod := range gobin.Deps {
 			rows, err := ps.VulnDB.QueryVulnByName(strings.ToLower(mod.Name))
 			if err != nil {
@@ -282,20 +285,15 @@ func (ps *Scanner) checkGoMod(ctx context.Context, gobins []*packages.GOBIN) err
 				goVuln = append(goVuln, vs...)
 			}
 		}
-
 	}
 
 	ps.Vulns = append(ps.Vulns, goVuln...)
-
 	return nil
 }
 
 func (ps *Scanner) checkJavaPacks(ctx context.Context, javas []*packages.JAVA) error {
-
 	javaVuln := []*vulnComponent{}
-
 	for _, java := range javas {
-
 		for _, jar := range java.Jars {
 			rows, err := ps.VulnDB.QueryVulnByName(strings.ToLower(jar.Name))
 			if err != nil {
@@ -310,16 +308,38 @@ func (ps *Scanner) checkJavaPacks(ctx context.Context, javas []*packages.JAVA) e
 				javaVuln = append(javaVuln, vs...)
 			}
 		}
-
 	}
 
 	ps.Vulns = append(ps.Vulns, javaVuln...)
+	return nil
+}
 
+func (ps *Scanner) checkPHPPacks(ctx context.Context, phps []*packages.PHP) error {
+	phpVuln := []*vulnComponent{}
+
+	for _, php := range phps {
+
+		for _, pack := range php.Packs {
+			rows, err := ps.VulnDB.QueryVulnByName(strings.ToLower(pack.Name))
+			if err != nil {
+				continue
+			}
+			if vs, vuln := compareVersion(rows, pack.Version, "PHP", []string{"*"}); vuln {
+				for _, v := range vs {
+					v.Name = fmt.Sprintf("%s (%s) - %s", php.Name, php.Path, pack.Name)
+				}
+
+				sortSeverity(vs)
+				phpVuln = append(phpVuln, vs...)
+			}
+		}
+	}
+
+	ps.Vulns = append(ps.Vulns, phpVuln...)
 	return nil
 }
 
 func compareRpmVersion(rows []*vulnlib.DBRow, cv, ty string, cp []string) ([]*vulnComponent, bool) {
-
 	var isVulnerable = false
 	vulns := []*vulnComponent{}
 
@@ -396,7 +416,6 @@ func compareRpmVersion(rows []*vulnlib.DBRow, cv, ty string, cp []string) ([]*vu
 			}
 		}
 	}
-
 	return vulns, isVulnerable
 }
 
@@ -416,12 +435,10 @@ func getInfo(row *vulnlib.DBRow, version, packType string) *vulnComponent {
 	} else {
 		vuln.VulnerableVersion = "<" + row.MaxVersion
 	}
-
 	return vuln
 }
 
 func compareVersion(rows []*vulnlib.DBRow, cv, ty string, cp []string) ([]*vulnComponent, bool) {
-
 	var isVulnerable = false
 	vulns := []*vulnComponent{}
 
@@ -513,7 +530,6 @@ func compareVersion(rows []*vulnlib.DBRow, cv, ty string, cp []string) ([]*vulnC
 			}
 		}
 	}
-
 	return vulns, isVulnerable
 }
 
