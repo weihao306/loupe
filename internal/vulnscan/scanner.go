@@ -77,6 +77,11 @@ func (ps *Scanner) Scan(ctx context.Context, m *layer.Manifest, p *packages.Pack
 		log.Printf("failed to check php packs")
 	}
 
+	err = ps.checkRustPacks(ctx, p.RustPacks)
+	if err != nil {
+		log.Printf("failed to check rust packs")
+	}
+
 	return nil
 }
 
@@ -336,6 +341,31 @@ func (ps *Scanner) checkPHPPacks(ctx context.Context, phps []*packages.PHP) erro
 	}
 
 	ps.Vulns = append(ps.Vulns, phpVuln...)
+	return nil
+}
+
+func (ps *Scanner) checkRustPacks(ctx context.Context, rusts []*packages.Rust) error {
+	rustVuln := []*vulnComponent{}
+
+	for _, cargo := range rusts {
+		for _, pack := range cargo.Deps {
+			rows, err := ps.VulnDB.QueryVulnByName(strings.ToLower(pack.Name))
+			if err != nil {
+				continue
+			}
+			if vs, vuln := compareVersion(rows, pack.Version, "Rust", []string{"*", "rust"}); vuln {
+				for _, v := range vs {
+					v.Name = fmt.Sprintf("%s (%s) - %s", cargo.Name, cargo.Path, pack.Name)
+				}
+
+				sortSeverity(vs)
+				rustVuln = append(rustVuln, vs...)
+			}
+		}
+
+	}
+
+	ps.Vulns = append(ps.Vulns, rustVuln...)
 	return nil
 }
 
