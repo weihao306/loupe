@@ -58,11 +58,11 @@ var (
 	pySingleQuoteRex = regexp.MustCompile(`'(.*?)'`)
 )
 
-// GetSitePacks get pip installed module. find all installed packs in
+// GetPythonPacks get pip installed module. find all installed packs in
 // /usr/local/lib/<python-version>/site-packages. list all the `.dist-info`
 // directories and parse it. ignore `.egg-info` directories. same as
 // `pip freeze`
-func (s *Packages) getSitePacks(ctx context.Context) error {
+func (s *Packages) getPythonPacks(ctx context.Context) error {
 	m := s.Mani
 	fsys := filepath.Join(m.Localpath, "usr/local/lib")
 	dir, err := os.ReadDir(fsys)

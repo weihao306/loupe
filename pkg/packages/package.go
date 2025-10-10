@@ -77,9 +77,13 @@ func (s *Packages) GetAppPack(ctx context.Context) error {
 	pacman := rd.String()
 	if pacman != "" {
 		err = s.getPacmanPacks(ctx, pacman)
+		log.Printf("Arch package get failed, error: %v", err)
 	}
 
-	err = s.getSitePacks(ctx)
+	err = s.getPythonPacks(ctx)
+	log.Printf("Python package get failed, error: %v", err)
+	err = s.Traverse(ctx)
+	log.Printf("Traverse package get failed, error: %v", err)
 
 	return err
 }
