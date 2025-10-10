@@ -62,6 +62,11 @@ func (ps *Scanner) Scan(ctx context.Context, m *layer.Manifest, p *packages.Pack
 		log.Printf("failed to check node module")
 	}
 
+	err = ps.checkGoMod(ctx, p.GOPacks)
+	if err != nil {
+		log.Printf("failed to check go mod")
+	}
+
 	return nil
 }
 
@@ -249,6 +254,34 @@ func (ps *Scanner) checkNpmModule(ctx context.Context, nodes []*packages.Node) e
 		}
 	}
 	ps.Vulns = append(ps.Vulns, npmVuln...)
+	return nil
+}
+
+func (ps *Scanner) checkGoMod(ctx context.Context, gobins []*packages.GOBIN) error {
+
+	goVuln := []*vulnComponent{}
+
+	for _, gobin := range gobins {
+
+		for _, mod := range gobin.Deps {
+			rows, err := ps.VulnDB.QueryVulnByName(strings.ToLower(mod.Name))
+			if err != nil {
+				continue
+			}
+			if vs, vuln := compareVersion(rows, mod.Version, "Go", []string{"*"}); vuln {
+				for _, v := range vs {
+					v.Name = fmt.Sprintf("%s (%s) - %s", gobin.Name, gobin.Path, mod.Path)
+				}
+
+				sortSeverity(vs)
+				goVuln = append(goVuln, vs...)
+			}
+		}
+
+	}
+
+	ps.Vulns = append(ps.Vulns, goVuln...)
+
 	return nil
 }
 
