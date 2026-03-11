@@ -1,5 +1,0 @@
-package loupe
-
-func main() {
-
-}
