@@ -8,7 +8,7 @@ import (
 
 func main() {
 	if err := cmd.Execute(); err != nil {
-		log.Printf("%v", err)
+		log.Printf("error: %v", err)
 		os.Exit(1)
 	}
 }

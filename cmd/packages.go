@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"fmt"
 	"loupe/internal/app"
 
 	"github.com/spf13/cobra"
@@ -17,7 +18,8 @@ func os_pkg() *cobra.Command {
 				InputTarFile: tarFile,
 				ReportFormat: reportFormat,
 			}
-			packages.Run(req)
+			err := packages.Run(req)
+			fmt.Printf("error: %s", err)
 		},
 	}
 
