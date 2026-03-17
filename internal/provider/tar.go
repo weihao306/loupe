@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,7 +11,10 @@ import (
 )
 
 type TarImage struct {
-	tarPath   string
+	// 原始镜像 tar 路径，仅用于调试或后续扩展
+	tarPath string
+	// rootDir 为首次解包镜像 tar 的根目录，用于访问 manifest / blobs / layers
+	rootDir   string
 	layers    []LayerMeta
 	imageType string // image type: docker/oci
 	config    any
@@ -18,44 +22,47 @@ type TarImage struct {
 }
 
 func NewTarProvider(tarPath string) (*TarImage, error) {
-	tempDir, err := os.MkdirTemp("", "image-extract-*")
+	// 解包镜像 tar 至临时目录，供后续重复使用
+	rootDir, err := os.MkdirTemp("", "image-extract-*")
 	if err != nil {
 		return nil, fmt.Errorf("failed to create temp directory: %w", err)
 	}
-	defer os.RemoveAll(tempDir)
 
-	if err := utils.SafeUntar(tarPath, tempDir); err != nil {
+	if err := utils.SafeUntar(tarPath, rootDir); err != nil {
+		os.RemoveAll(rootDir)
 		return nil, fmt.Errorf("failed to extract image tar: %w", err)
 	}
 
-	var img *TarImage
-
-	if _, err := os.Stat(filepath.Join(tempDir, "oci-layout")); err == nil {
-		img, err = parseOCIImageTar(tempDir)
+	// 根据 layout 解析镜像结构
+	if _, err := os.Stat(filepath.Join(rootDir, "oci-layout")); err == nil {
+		tarImage, err := parseOCIImageTar(rootDir)
 		if err != nil {
+			os.RemoveAll(rootDir)
 			return nil, fmt.Errorf("failed to parse oci image tar: %w", err)
 		}
-		img.imageType = "oci"
+		tarImage.tarPath = tarPath
+		tarImage.rootDir = rootDir
+		tarImage.imageType = "oci"
+		return tarImage, nil
 	} else if os.IsNotExist(err) {
-		img, err = parseDockerImageTar(tempDir)
+		tarImage, err := parseDockerImageTar(rootDir)
 		if err != nil {
+			os.RemoveAll(rootDir)
 			return nil, fmt.Errorf("failed to parse docker image tar: %w", err)
 		}
-		img.imageType = "docker"
+		tarImage.tarPath = tarPath
+		tarImage.rootDir = rootDir
+		tarImage.imageType = "docker"
+		return tarImage, nil
 	} else {
+		os.RemoveAll(rootDir)
 		return nil, fmt.Errorf("unknown error when parse image tar: %w", err)
 	}
 
-	if img == nil {
-		return nil, fmt.Errorf("unsupported or invalid image tar")
-	}
-
-	img.tarPath = tarPath
-	return img, nil
 }
 
-func parseDockerImageTar(tempDir string) (*TarImage, error) {
-	file := filepath.Join(tempDir, "manifest.json")
+func parseDockerImageTar(rootDir string) (*TarImage, error) {
+	file := filepath.Join(rootDir, "manifest.json")
 	data, err := os.ReadFile(file)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read manifest.json: %w", err)
@@ -71,8 +78,9 @@ func parseDockerImageTar(tempDir string) (*TarImage, error) {
 	layers := make([]LayerMeta, 0, len(manifest.Layers))
 	for i, layerPath := range manifest.Layers {
 		layers = append(layers, LayerMeta{
-			Digest: layerPath,
-			Index:  i,
+			Digest:    layerPath,
+			Index:     i,
+			MediaType: "application/vnd.docker.image.rootfs.diff.tar", // 视作普通 tar
 		})
 	}
 	return &TarImage{
@@ -81,8 +89,8 @@ func parseDockerImageTar(tempDir string) (*TarImage, error) {
 	}, nil
 }
 
-func parseOCIImageTar(tempDir string) (*TarImage, error) {
-	indexPath := filepath.Join(tempDir, "index.json")
+func parseOCIImageTar(rootDir string) (*TarImage, error) {
+	indexPath := filepath.Join(rootDir, "index.json")
 	indexData, err := os.ReadFile(indexPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read index.json: %w", err)
@@ -104,19 +112,15 @@ func parseOCIImageTar(tempDir string) (*TarImage, error) {
 		return nil, fmt.Errorf("invalid manifest digest %s: %w", manifestDesc.Digest, err)
 	}
 
-	manifestPath := filepath.Join(tempDir, manifestBlobPath)
+	manifestPath := filepath.Join(rootDir, manifestBlobPath)
 	manifestData, err := os.ReadFile(manifestPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read manifest blob %s: %w", manifestBlobPath, err)
 	}
 
-	// Manifest blob may be either a single manifest or an image index (list).
-	// Try to decode as OCIImageManifest first; if that fails, fall back to OCIImageIndex
-	// and pick the first manifest matching the platform from the top-level index (if any),
-	// otherwise the first entry.
+	// 优先按单个 OCIImageManifest 解析，其次尝试嵌套 index
 	var manifest OCIImageManifest
 	if err := json.Unmarshal(manifestData, &manifest); err != nil || len(manifest.Layers) == 0 {
-		// Not a direct image manifest or invalid, try as nested index (manifest list)
 		var nestedIndex OCIImageIndex
 		if err2 := json.Unmarshal(manifestData, &nestedIndex); err2 != nil {
 			return nil, fmt.Errorf("failed to parse manifest blob %s as manifest or index: %w", manifestBlobPath, err)
@@ -125,8 +129,6 @@ func parseOCIImageTar(tempDir string) (*TarImage, error) {
 			return nil, fmt.Errorf("nested index in manifest blob %s contains no manifests", manifestBlobPath)
 		}
 
-		// Try to find a manifest with same platform as the top-level index first manifest (if any),
-		// otherwise just take the first.
 		selected := nestedIndex.Manifests[0]
 		if index.Manifests[0].Platform != nil {
 			want := index.Manifests[0].Platform
@@ -142,7 +144,7 @@ func parseOCIImageTar(tempDir string) (*TarImage, error) {
 		if err != nil {
 			return nil, fmt.Errorf("invalid nested manifest digest %s: %w", selected.Digest, err)
 		}
-		nestedManifestPath := filepath.Join(tempDir, nestedBlobPath)
+		nestedManifestPath := filepath.Join(rootDir, nestedBlobPath)
 		nestedData, err := os.ReadFile(nestedManifestPath)
 		if err != nil {
 			return nil, fmt.Errorf("failed to read nested manifest blob %s: %w", nestedBlobPath, err)
@@ -154,10 +156,19 @@ func parseOCIImageTar(tempDir string) (*TarImage, error) {
 
 	layers := make([]LayerMeta, 0, len(manifest.Layers))
 	for i, layerDesc := range manifest.Layers {
-		layers = append(layers, LayerMeta{
-			Digest: layerDesc.Digest,
-			Index:  i,
-		})
+		// 只保留典型 layer mediaType，其余跳过
+		mt := layerDesc.MediaType
+		if mt == "" || mt == "application/vnd.oci.image.layer.v1.tar" || mt == "application/vnd.oci.image.layer.v1.tar+gzip" {
+			layers = append(layers, LayerMeta{
+				Digest:    layerDesc.Digest,
+				Index:     i,
+				MediaType: mt,
+			})
+		}
+	}
+
+	if len(layers) == 0 {
+		return nil, fmt.Errorf("manifest contains no supported layers")
 	}
 
 	return &TarImage{
@@ -171,35 +182,58 @@ func (img *TarImage) Layers() ([]LayerMeta, error) {
 	return img.layers, nil
 }
 
+// OpenLayer 返回一个可直接喂给 archive/tar 的 ReadCloser。
+// 对 docker layout：layer 文件为普通 tar；
+// 对 oci：根据 MediaType 决定是否需要解 gzip。
 func (img *TarImage) OpenLayer(lm LayerMeta) (io.ReadCloser, error) {
-	tempDir, err := os.MkdirTemp("", "image-extract-*")
-	if err != nil {
-		return nil, fmt.Errorf("failed to create temp directory: %w", err)
-	}
-	defer os.RemoveAll(tempDir)
-
-	if err := utils.SafeUntar(img.tarPath, tempDir); err != nil {
-		return nil, fmt.Errorf("failed to extract image tar: %w", err)
+	if img.rootDir == "" {
+		return nil, fmt.Errorf("image rootDir is empty")
 	}
 
 	var layerPath string
-	// Docker layout stores layer tars by relative path in manifest.Layers (e.g. "abc/layer.tar").
-	// OCI layout stores blobs under blobs/<algo>/<hex>, we already stored digest in LayerMeta.Digest.
-	if filepath.IsAbs(lm.Digest) || filepath.Dir(lm.Digest) != "." && filepath.Ext(lm.Digest) == ".tar" {
-		// Looks like a docker-style relative path inside tar
-		layerPath = filepath.Join(tempDir, lm.Digest)
+
+	if img.imageType == "docker" {
+		// Docker layout: manifest.Layers 中记录 tar 相对路径，例如 "abc/layer.tar"
+		layerPath = filepath.Join(img.rootDir, lm.Digest)
 	} else {
-		// Treat as OCI digest
+		// OCI layout: 使用 digest -> blobs/sha256/hex
 		blobRel, err := utils.DigestToBlobPath(lm.Digest)
 		if err != nil {
 			return nil, fmt.Errorf("invalid layer digest %s: %w", lm.Digest, err)
 		}
-		layerPath = filepath.Join(tempDir, blobRel)
+		layerPath = filepath.Join(img.rootDir, blobRel)
 	}
 
-	file, err := os.Open(layerPath)
+	f, err := os.Open(layerPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open layer file %s: %w", layerPath, err)
 	}
-	return file, nil
+
+	// 根据 mediaType 判断是否需要解 gzip
+	mt := lm.MediaType
+	if mt == "application/vnd.oci.image.layer.v1.tar+gzip" || mt == "application/vnd.docker.image.rootfs.diff.tar.gzip" {
+		gzr, err := gzip.NewReader(f)
+		if err != nil {
+			f.Close()
+			return nil, fmt.Errorf("failed to create gzip reader for %s: %w", layerPath, err)
+		}
+		// 包装一个 ReadCloser，Close 时同时关闭 gzip.Reader 和底层文件
+		return struct {
+			io.Reader
+			io.Closer
+		}{
+			Reader: gzr,
+			Closer: closerFunc(func() error {
+				_ = gzr.Close()
+				return f.Close()
+			}),
+		}, nil
+	}
+
+	// 默认为普通 tar
+	return f, nil
 }
+
+type closerFunc func() error
+
+func (f closerFunc) Close() error { return f() }

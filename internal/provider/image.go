@@ -2,11 +2,14 @@ package provider
 
 import "io"
 
+// LayerMeta 描述单个镜像 layer 元数据，由具体 provider 实现填充。
 type LayerMeta struct {
-	Digest string
-	Index  int
+	Digest    string
+	Index     int
+	MediaType string
 }
 
+// ImageProvider 抽象镜像访问接口，提供 layer 列表与按 layer 打开的能力。
 type ImageProvider interface {
 	Layers() ([]LayerMeta, error)
 	OpenLayer(LayerMeta) (io.ReadCloser, error)
@@ -40,15 +43,13 @@ type DockerImageConfig struct {
 
 // OCI Descriptor
 type OCIDescriptor struct {
-	MediaType string `json:"mediaType"`
-	Digest    string `json:"digest"`
-	Size      int64  `json:"size"`
-	// 可选字段：annotations、platform 等
+	MediaType   string            `json:"mediaType"`
+	Digest      string            `json:"digest"`
+	Size        int64             `json:"size"`
 	Annotations map[string]string `json:"annotations,omitempty"`
 	Platform    *struct {
 		Architecture string `json:"architecture"`
 		OS           string `json:"os"`
-		// 也可以加 variant、os.version 等
 	} `json:"platform,omitempty"`
 }
 
