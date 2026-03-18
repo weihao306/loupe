@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"loupe/internal/analyzer/alpine"
 	"loupe/internal/extract"
 	"loupe/internal/provider"
 )
@@ -40,14 +41,30 @@ func (s *PackagesService) Run(req *PackagesRequest) error {
 		fmt.Printf("layer %d: %s\n", lm.Index, lm.Digest)
 	}
 
-	// 2. extract 层：构建 FS 视图
 	fsView, err := extract.NewTarFsView(img)
 	if err != nil {
 		return fmt.Errorf("failed to build fs view: %w", err)
 	}
-	_ = fsView
 
-	// fmt.Printf("fsview: %+v", fsView)
+	osAnalyzer, err := alpine.NewAlpineAnalyzer(fsView)
+	if err != nil {
+		return fmt.Errorf("failed to build os analyzer: %w", err)
+	}
+	osResult, err := osAnalyzer.Detect()
+	if err != nil {
+		return fmt.Errorf("failed to detect os info: %w", err)
+	}
+	fmt.Printf("OS INFO: %+v\n", osResult)
+
+	pkgAnalyzer, err := alpine.NewPackageAnalyzer(osAnalyzer)
+	if err != nil {
+		return fmt.Errorf("failed to build pkg analyzer: %w", err)
+	}
+	pkgResult, err := pkgAnalyzer.Analyze()
+	if err != nil {
+		return fmt.Errorf("failed to get package info: %w", err)
+	}
+	fmt.Printf("OS PKG: %+v\n", pkgResult)
 
 	return nil
 }

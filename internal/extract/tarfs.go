@@ -82,9 +82,21 @@ func (v *TarFSView) applyLayer(lm provider.LayerMeta) error {
 			continue
 		}
 
-		// TODO: 若需要，可在此根据 hdr.Typeflag 处理 symlink 等。
+		// 符号链接
+		if hdr.Typeflag == tar.TypeSymlink {
+			v.files[name] = &fileEntry{
+				Path:       name,
+				Mode:       ModeSymlink,
+				Size:       hdr.Size,
+				LayerIdx:   lm.Index,
+				TarPath:    hdr.Name,
+				LinkTarget: hdr.Linkname,
+			}
+			v.ensureParentDirs(name)
+			continue
+		}
 
-		// 普通文件（或暂按普通文件处理）
+		// 普通文件
 		v.files[name] = &fileEntry{
 			Path:     name,
 			Mode:     ModeRegular,
@@ -183,9 +195,10 @@ func (v *TarFSView) Stat(p string) (*File, error) {
 	p = normalizeTarPath(p)
 	if fe, ok := v.files[p]; ok {
 		return &File{
-			Path: fe.Path,
-			Mode: fe.Mode,
-			Size: fe.Size,
+			Path:       fe.Path,
+			Mode:       fe.Mode,
+			Size:       fe.Size,
+			LinkTarget: fe.LinkTarget,
 		}, nil
 	}
 	if _, ok := v.dirs[p]; ok {
@@ -206,6 +219,12 @@ func (v *TarFSView) Open(p string) (io.ReadCloser, error) {
 		return nil, fmt.Errorf("file not found: %s", p)
 	}
 
+	resolved, err := v.resolveFile(fe, 8)
+	if err != nil {
+		return nil, err
+	}
+	fe = resolved
+
 	layers, err := v.img.Layers()
 	if err != nil {
 		return nil, fmt.Errorf("list layers: %w", err)
@@ -217,7 +236,7 @@ func (v *TarFSView) Open(p string) (io.ReadCloser, error) {
 
 	rc, err := v.img.OpenLayer(lm)
 	if err != nil {
-		return nil, fmt.Errorf("open layer for file %s: %w", p, err)
+		return nil, fmt.Errorf("open layer for file %s: %w", fe.Path, err)
 	}
 
 	tr := tar.NewReader(rc)
@@ -237,7 +256,7 @@ func (v *TarFSView) Open(p string) (io.ReadCloser, error) {
 	}
 
 	rc.Close()
-	return nil, fmt.Errorf("file %s not found in layer tar", p)
+	return nil, fmt.Errorf("file %s not found in layer tar", fe.Path)
 }
 
 // tarEntryReadCloser 将当前 tar entry 暴露为独立的 ReadCloser。
@@ -272,4 +291,29 @@ func (r *tarEntryReadCloser) Read(p []byte) (int, error) {
 
 func (r *tarEntryReadCloser) Close() error {
 	return r.base.Close()
+}
+
+// resolveFile 解析符号链接，返回最终指向的文件（非目录），限制递归深度防止环。
+func (v *TarFSView) resolveFile(fe *fileEntry, depth int) (*fileEntry, error) {
+	if depth <= 0 {
+		return nil, fmt.Errorf("symlink resolution too deep: %s", fe.Path)
+	}
+	if fe.Mode != ModeSymlink {
+		return fe, nil
+	}
+
+	targetPath := fe.LinkTarget
+	if targetPath == "" {
+		return nil, fmt.Errorf("empty symlink target: %s", fe.Path)
+	}
+	if !strings.HasPrefix(targetPath, "/") {
+		dir := path.Dir(fe.Path)
+		targetPath = path.Join(dir, targetPath)
+	}
+	targetPath = normalizeTarPath(targetPath)
+	target, ok := v.files[targetPath]
+	if !ok {
+		return nil, fmt.Errorf("symlink target not found: %s -> %s", fe.Path, targetPath)
+	}
+	return v.resolveFile(target, depth-1)
 }

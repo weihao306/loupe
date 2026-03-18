@@ -16,9 +16,10 @@ const (
 
 // File 表示合成后文件系统中的一个文件或目录。
 type File struct {
-	Path string
-	Mode FileMode
-	Size int64
+	Path       string
+	Mode       FileMode
+	Size       int64
+	LinkTarget string // 当 ModeSymlink 时有效
 }
 
 // FSView 提供对最终“合成后 rootfs” 的只读视图。
@@ -35,9 +36,10 @@ type FSView interface {
 
 // fileEntry 记录最终视图中某个文件来自哪个 layer 以及在该 layer tar 内的路径。
 type fileEntry struct {
-	Path     string
-	Mode     FileMode
-	Size     int64
-	LayerIdx int    // 对应 provider.LayerMeta.Index
-	TarPath  string // 在对应 layer tar 中的路径（hdr.Name 原值）
+	Path       string
+	Mode       FileMode
+	Size       int64
+	LayerIdx   int    // 对应 provider.LayerMeta.Index
+	TarPath    string // 在对应 layer tar 中的路径（hdr.Name 原值）
+	LinkTarget string // 当 ModeSymlink 时，记录符号链接目标
 }
