@@ -2,9 +2,12 @@ package app
 
 import (
 	"fmt"
+	"loupe/common"
 	"loupe/internal/extract"
 	"loupe/internal/inventory"
 	"loupe/internal/provider"
+	"loupe/internal/report"
+	"os"
 )
 
 type PackagesRequest struct {
@@ -51,7 +54,14 @@ func (s *PackagesService) Run(req *PackagesRequest) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("osView: %+v", osView)
+	switch req.ReportFormat {
+	case common.ReportFormatJSON:
+		rw := report.NewJSONReport(osView)
+		rw.Render(os.Stdout)
+	case common.ReportFormatTable:
+		tw := report.NewTableReport(osView)
+		tw.Render(os.Stdout)
+	}
 
 	return nil
 }
