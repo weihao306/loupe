@@ -19,7 +19,7 @@
 
 ### 验收标准
 
-- 命令行可执行：`loupe packages -i /path/to/alpine.tar -o json` 能正确运行，无 panic 或明显错误日志。
+- 命令行可执行：`loupe package -i /path/to/alpine.tar -o json` 能正确运行，无 panic 或明显错误日志。
 - 至少支持 `-o table` 和 `-o json` 两种输出格式，输出结构与字段定义稳定，可供后续阶段直接复用。
 - 对一个典型的 alpine 镜像 tar 能识别出：
   - OS 名称、版本等基本信息；
@@ -31,7 +31,7 @@
 结合项目结构（见 README）：
 
 - [`cmd/`](cmd/main.go)
-  - 增加 CLI 子命令（例如 `pkg`），负责参数解析与调用内部 app。
+  - 增加 CLI 子命令（例如 `package`），负责参数解析与调用内部 app。
 - [`internal/provider/`](internal/provider/.gitkeep)
   - 基于 OCI 镜像 tar 的 provider：打开并遍历 tar，识别 manifest/config/layers，暴露统一的 layer 读取接口。
 - [`internal/extract/`](internal/extract/.gitkeep)
@@ -53,7 +53,7 @@
 1.1 子命令与参数
 
 - 新增命令：
-  - `loupe pkg`：针对镜像构建软件包清单。
+  - `loupe package`：针对镜像构建软件包清单。
 - 核心参数：
   - `-i, --input`：必选，OCI tar 文件路径。
   - `-o, --output`：可选，输出格式，枚举值 `table`、`json`，默认 `table`。
@@ -226,7 +226,7 @@
 
 本阶段只聚焦于：
 
-- 从若干漏洞数据源 NVD/OVS 拉取或同步数据；
+- 从若干漏洞数据源 NVD/OVS/Alpine安全公告 等拉取或同步数据；
 - 进行必要的清洗、归一化与结构化；
 - 存储到本地 SQLite，并提供基础查询接口（按包名、版本、生态、OS 等）。
 
@@ -257,9 +257,8 @@
 ### 验收标准
 
 - 在本仓库根目录提供 CLI 子命令，例如：
-
   - `loupe vulndb init -d /path/to/vuln.db`：初始化 SQLite schema；
-  - `loupe vulndb fetch --source alpine -d /path/to/vuln.db`：从 Alpine 数据源拉取并导入漏洞数据；
+  - `loupe vulndb fetch --source alpine -d /path/to/vuln.db`：从数据源拉取并导入漏洞数据；
   - `loupe vulndb stats -d /path/to/vuln.db`：输出当前数据库中的漏洞条目数、受影响包条目数等统计信息。
 
 - 能从至少一个 Alpine 相关漏洞源成功拉取数据，导入后：

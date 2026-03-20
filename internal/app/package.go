@@ -11,7 +11,7 @@ import (
 )
 
 type PackagesRequest struct {
-	InputTarFile string
+	ImageTarFile string
 	ReportFormat string
 }
 
@@ -23,11 +23,11 @@ func NewPackagesService() *PackagesService {
 }
 
 func (s *PackagesService) Run(req *PackagesRequest) error {
-	if req.InputTarFile == "" {
+	if req.ImageTarFile == "" {
 		return fmt.Errorf("input tar file path is required")
 	}
 
-	img, err := provider.NewTarProvider(req.InputTarFile)
+	img, err := provider.NewTarProvider(req.ImageTarFile)
 	if err != nil {
 		return fmt.Errorf("failed to read image: %w", err)
 	}
