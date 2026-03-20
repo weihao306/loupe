@@ -7,11 +7,11 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func os_pkg() *cobra.Command {
+func pkg() *cobra.Command {
 	osPkgCmd := &cobra.Command{
-		Use:   "os_pkg [flags]",
+		Use:   "pkg [flags]",
 		Short: "List OS package information from container image",
-		Long:  "os_pkg analyzes an OCI image tarball and lists OS package information.",
+		Long:  "pkg analyzes an OCI image tarball and lists OS package information.",
 		Run: func(cmd *cobra.Command, args []string) {
 			packages := app.NewPackagesService()
 			req := &app.PackagesRequest{

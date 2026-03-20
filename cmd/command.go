@@ -30,7 +30,7 @@ func Execute() error {
 	}
 
 	rootCmd.AddCommand(versionCmd)
-	rootCmd.AddCommand(os_pkg())
+	rootCmd.AddCommand(pkg())
 
 	return rootCmd.Execute()
 }
