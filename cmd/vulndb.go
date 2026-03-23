@@ -22,11 +22,11 @@ database, and show basic statistics of the stored data.`,
 		Use:   "init [flags]",
 		Short: "Initialize the vulnerability database",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			vulndb := app.NewVulnDBSerivce()
+			vulndb := app.NewVulnDBService()
 			req := &app.VulnDBRequest{
 				DBPath: dbPath,
 			}
-			if err := vulndb.Init(req); err != nil {
+			if err := vulndb.Init(cmd.Context(), req); err != nil {
 				fmt.Fprintf(os.Stderr, "vulndb command failed: %v\n", err)
 				return err
 			}
@@ -42,12 +42,12 @@ database, and show basic statistics of the stored data.`,
 Alpine security advisories) and imports them into a local SQLite database.
 This command will prepares data for later image vulnerability scanning.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			vulndb := app.NewVulnDBSerivce()
+			vulndb := app.NewVulnDBService()
 			req := &app.VulnDBRequest{
 				DataSource: fetchSource,
 				DBPath:     dbPath,
 			}
-			if err := vulndb.Fetch(req); err != nil {
+			if err := vulndb.Fetch(cmd.Context(), req); err != nil {
 				fmt.Fprintf(os.Stderr, "vulndb command failed: %v\n", err)
 				return err
 			}
@@ -62,11 +62,11 @@ This command will prepares data for later image vulnerability scanning.`,
 		Short: "Show basic statistics of the vulnerability database",
 		Long:  "stats outputs information such as the number of vulnerability entries and affected package entries in the given SQLite database.",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			vulndb := app.NewVulnDBSerivce()
+			vulndb := app.NewVulnDBService()
 			req := &app.VulnDBRequest{
 				DBPath: dbPath,
 			}
-			if err := vulndb.Stats(req); err != nil {
+			if err := vulndb.Stats(cmd.Context(), req); err != nil {
 				fmt.Fprintf(os.Stderr, "vulndb command failed: %v\n", err)
 				return err
 			}
