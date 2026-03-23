@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"loupe/internal/fetcher"
 	"loupe/internal/vulndb"
 )
 
@@ -30,7 +31,6 @@ func (v *VulnDBService) Init(ctx context.Context, req *VulnDBRequest) error {
 	v.db = db
 	return nil
 }
-
 func (v *VulnDBService) Fetch(ctx context.Context, req *VulnDBRequest) error {
 	if v.db == nil {
 		if err := v.Init(ctx, req); err != nil {
@@ -38,10 +38,17 @@ func (v *VulnDBService) Fetch(ctx context.Context, req *VulnDBRequest) error {
 		}
 	}
 
-	// TODO: 根据 req.DataSource 实际实现漏洞数据抓取逻辑
-	// 例如使用 fetcher 从远端拉取数据并写入 v.db
-
-	return nil
+	switch req.DataSource {
+	case string(fetcher.SourceAlpine):
+		alpineFetcher := fetcher.NewAlpineFetcher()
+		alpineParser := vulndb.NewAlpineParser(alpineFetcher, v.db)
+		if err := alpineParser.UpsertDB(ctx, fetcher.Options{}); err != nil {
+			return fmt.Errorf("fetch alpine secdb and upsert db failed: %w", err)
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported vuln db data source: %s", req.DataSource)
+	}
 }
 
 func (v *VulnDBService) Stats(ctx context.Context, req *VulnDBRequest) error {

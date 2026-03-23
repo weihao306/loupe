@@ -32,6 +32,12 @@ type AlpineFetcher struct {
 	Client *http.Client
 }
 
+func NewAlpineFetcher() *AlpineFetcher {
+	return &AlpineFetcher{
+		Client: http.DefaultClient,
+	}
+}
+
 // 默认仓库列表，可以根据需求调整或在调用方覆盖。
 var (
 	defaultAlpineRepos = []string{
