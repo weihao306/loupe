@@ -46,6 +46,13 @@ func (v *VulnDBService) Fetch(ctx context.Context, req *VulnDBRequest) error {
 			return fmt.Errorf("fetch alpine secdb and upsert db failed: %w", err)
 		}
 		return nil
+	case string(fetcher.SourceNVD):
+		nvdFetcher := fetcher.NewNVDFetcher()
+		nvdParser := vulndb.NewNVDParser(nvdFetcher, v.db)
+		if err := nvdParser.UpsertDB(ctx, fetcher.Options{}); err != nil {
+			return fmt.Errorf("fetch nvd advisories and upsert db failed: %w", err)
+		}
+		return nil
 	default:
 		return fmt.Errorf("unsupported vuln db data source: %s", req.DataSource)
 	}
