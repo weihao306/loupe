@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"runtime"
 	"strings"
 	"time"
 
@@ -416,22 +417,29 @@ func derivePackageNameFromCPE(cpe string) (string, string, string) {
 	return vendor, product, version
 }
 
-// Parse 将 NVD 数据源按页拉取并解析为内部统一结构。
-func (p *NVDParser) Parse(ctx context.Context, opt fetcher.Options) (vs []Vulnerability, as []AffectedPackage, err error) {
-	startIndex := opt.StartIndex
-	pageSize := opt.PageSize
+// normalizePageOptions 规范化分页配置，复用在 Parse / UpsertDB 中。
+func (p *NVDParser) normalizePageOptions(opt fetcher.Options) (startIndex, pageSize int, baseOpt fetcher.Options) {
+	startIndex = opt.StartIndex
+	pageSize = opt.PageSize
 	if pageSize <= 0 {
 		pageSize = p.f.PageSize
 	}
 	if pageSize <= 0 {
 		pageSize = 2000
 	}
+	baseOpt = opt
+	return
+}
+
+// Parse 将 NVD 数据源按页拉取并解析为内部统一结构。
+func (p *NVDParser) Parse(ctx context.Context, opt fetcher.Options) (vs []Vulnerability, as []AffectedPackage, err error) {
+	startIndex, pageSize, baseOpt := p.normalizePageOptions(opt)
 
 	page := 0
 
 	for {
 		page++
-		pageOpts := opt
+		pageOpts := baseOpt
 		pageOpts.StartIndex = startIndex
 		pageOpts.PageSize = pageSize
 
@@ -471,96 +479,288 @@ func (p *NVDParser) Parse(ctx context.Context, opt fetcher.Options) (vs []Vulner
 	return vs, as, nil
 }
 
-func (p *NVDParser) UpsertDB(ctx context.Context, opt fetcher.Options) error {
-	startIndex := opt.StartIndex
-	pageSize := opt.PageSize
-	if pageSize <= 0 {
-		pageSize = p.f.PageSize
-	}
-	if pageSize <= 0 {
-		pageSize = 2000
+// parsePageConcurrent 对一页 raws 做并发解析。
+// 解析逻辑复用 ParsePage，行为保持一致，仅在多核上并行处理多条 RawAdvisory。
+func (p *NVDParser) parsePageConcurrent(raws []fetcher.RawAdvisory) ([]Vulnerability, []AffectedPackage, error) {
+	// 数据量很小时直接串行，避免 goroutine 开销
+	if len(raws) <= 1 {
+		return p.ParsePage(raws)
 	}
 
-	page := 0
+	// worker 数量根据 CPU 数粗略设置，可按需抽到配置
+	workerNum := runtime.NumCPU()
+	if workerNum > 8 {
+		workerNum = 8
+	}
+	if workerNum < 2 {
+		workerNum = 2
+	}
 
-	for {
-		page++
-		pageOpts := opt
-		pageOpts.StartIndex = startIndex
-		pageOpts.PageSize = pageSize
+	type result struct {
+		vs []Vulnerability
+		as []AffectedPackage
+	}
 
-		fmt.Printf("[NVD] fetching page %d for upsert (startIndex=%d, pageSize=%d)\n", page, startIndex, pageSize)
+	rawCh := make(chan fetcher.RawAdvisory)
+	resCh := make(chan result)
+	// 错误通道带缓冲，避免 goroutine 阻塞
+	errCh := make(chan error, workerNum)
 
-		raws, pageInfo, err := p.f.FetchFromIndex(ctx, pageOpts, startIndex, pageSize)
-		if err != nil {
-			return fmt.Errorf("fetch nvd page failed (page=%d startIndex=%d): %w", page, startIndex, err)
+	// 启动 worker 并发解析
+	for i := 0; i < workerNum; i++ {
+		go func() {
+			for r := range rawCh {
+				pageVs, pageAs, err := p.ParsePage([]fetcher.RawAdvisory{r})
+				if err != nil {
+					// 当前 ParsePage 实现不会返回错误，这里为了兼容未来改动
+					errCh <- err
+					return
+				}
+				if len(pageVs) > 0 || len(pageAs) > 0 {
+					resCh <- result{vs: pageVs, as: pageAs}
+				}
+			}
+		}()
+	}
+
+	// 投递任务
+	go func() {
+		for _, r := range raws {
+			rawCh <- r
 		}
-		if len(raws) == 0 {
-			fmt.Printf("[NVD] no more data for upsert, stop at page %d (startIndex=%d)\n", page, startIndex)
-			break
+		close(rawCh)
+	}()
+
+	var (
+		allVs []Vulnerability
+		allAs []AffectedPackage
+		// 这里用计数控制循环终止
+		doneN int
+		total = len(raws)
+	)
+
+	for doneN < total {
+		select {
+		case err := <-errCh:
+			// 收到错误立即返回
+			return nil, nil, err
+		case res := <-resCh:
+			allVs = append(allVs, res.vs...)
+			allAs = append(allAs, res.as...)
+			doneN++
 		}
+	}
 
-		fmt.Printf("[NVD] fetched page %d for upsert: totalResults=%d, startIndex=%d, resultsPerPage=%d\n",
-			page, pageInfo.TotalResults, pageInfo.StartIndex, pageInfo.ResultsPerPage)
+	return allVs, allAs, nil
+}
 
-		vs, as, err := p.ParsePage(raws)
-		if err != nil {
-			return fmt.Errorf("parse nvd page failed (page=%d startIndex=%d): %w", page, startIndex, err)
+func (p *NVDParser) UpsertDB(ctx context.Context, opts fetcher.Options) error {
+	startIndex, pageSize, baseOpt := p.normalizePageOptions(opts)
+
+	fmt.Printf("[NVD] probing first page for upsert (startIndex=%d, pageSize=%d)\n", startIndex, pageSize)
+
+	firstRaws, firstInfo, err := p.f.FetchFromIndex(ctx, opts, startIndex, pageSize)
+	if err != nil {
+		return fmt.Errorf("fetch first nvd page failed for upsert: %w", err)
+	}
+	if len(firstRaws) == 0 || firstInfo.TotalResults == 0 {
+		fmt.Println("[NVD] no data for upsert")
+		return nil
+	}
+
+	totalResults := firstInfo.TotalResults
+	if firstInfo.ResultsPerPage > 0 {
+		pageSize = firstInfo.ResultsPerPage
+	}
+	totalPages := (totalResults + pageSize - 1) / pageSize
+
+	fmt.Printf("[NVD] upsert concurrent: totalResults=%d, pageSize=%d, totalPages=%d\n",
+		totalResults, pageSize, totalPages)
+
+	type pageResult struct {
+		page int
+		vs   []Vulnerability
+		as   []AffectedPackage
+		err  error
+	}
+
+	pageCh := make(chan int)
+	resCh := make(chan pageResult)
+
+	workerNum := runtime.NumCPU()
+	if workerNum > 8 {
+		workerNum = 8
+	}
+	if workerNum < 2 {
+		workerNum = 2
+	}
+
+	// worker：并发抓取 + 并发解析
+	for i := 0; i < workerNum; i++ {
+		go func() {
+			for pg := range pageCh {
+				// 计算该页 startIndex
+				sIdx := startIndex + (pg-1)*pageSize
+
+				opts := baseOpt
+				opts.StartIndex = sIdx
+				opts.PageSize = pageSize
+
+				fmt.Printf("[NVD] [worker] fetching page %d for upsert (startIndex=%d, pageSize=%d)\n",
+					pg, sIdx, pageSize)
+
+				raws, pageInfo, err := p.f.FetchFromIndex(ctx, opts, sIdx, pageSize)
+				if err != nil {
+					resCh <- pageResult{
+						page: pg,
+						err:  fmt.Errorf("fetch nvd page failed (page=%d startIndex=%d): %w", pg, sIdx, err),
+					}
+					continue
+				}
+				if len(raws) == 0 {
+					fmt.Printf("[NVD] [worker] page %d has no data for upsert\n", pg)
+					resCh <- pageResult{page: pg}
+					continue
+				}
+
+				fmt.Printf("[NVD] [worker] fetched page %d for upsert: totalResults=%d, startIndex=%d, resultsPerPage=%d\n",
+					pg, pageInfo.TotalResults, pageInfo.StartIndex, pageInfo.ResultsPerPage)
+
+				vs, as, err := p.parsePageConcurrent(raws)
+				if err != nil {
+					resCh <- pageResult{
+						page: pg,
+						err:  fmt.Errorf("parse nvd page failed (page=%d startIndex=%d): %w", pg, sIdx, err),
+					}
+					continue
+				}
+
+				resCh <- pageResult{
+					page: pg,
+					vs:   vs,
+					as:   as,
+				}
+			}
+		}()
+	}
+
+	// 把 2..totalPages 投递到 pageCh；page=1 用 firstRaws 直接解析
+	go func() {
+		for pg := 2; pg <= totalPages; pg++ {
+			pageCh <- pg
 		}
+		close(pageCh)
+	}()
 
-		if len(vs) == 0 && len(as) == 0 {
-			fmt.Printf("[NVD] page %d has no parsed vulnerabilities or affected packages, skip upsert\n", page)
-		} else {
-			fmt.Printf("[NVD] start upserting page %d: %d vulnerabilities, %d affected packages\n", page, len(vs), len(as))
+	// 先处理 page=1 的解析
+	fmt.Printf("[NVD] parsing first page for upsert (page=1, startIndex=%d)\n", startIndex)
+	firstVs, firstAs, err := p.parsePageConcurrent(firstRaws)
+	if err != nil {
+		return fmt.Errorf("parse first nvd page failed for upsert: %w", err)
+	}
 
-			// 每页一个事务，边解析边入库
+	// 结果缓冲：page -> pageResult
+	pending := make(map[int]pageResult, totalPages)
+	nextPage := 1               // 下一个期待入库的页号
+	remaining := totalPages - 1 // 剩余等待的 worker 结果数（2..totalPages）
+
+	// 将第 1 页先放入 pending，后面统一按顺序入库
+	pending[1] = pageResult{
+		page: 1,
+		vs:   firstVs,
+		as:   firstAs,
+	}
+
+	// 一个小工具函数：如果 pending 里已经有 nextPage，就执行 upsert，并推进 nextPage
+	upsertInOrder := func() error {
+		for {
+			pr, ok := pending[nextPage]
+			if !ok {
+				return nil
+			}
+
+			// 一页一个事务
+			vs := pr.vs
+			as := pr.as
+
+			if len(vs) == 0 && len(as) == 0 {
+				fmt.Printf("[NVD] page %d has no parsed vulnerabilities or affected packages, skip upsert\n", nextPage)
+				delete(pending, nextPage)
+				nextPage++
+				continue
+			}
+
+			fmt.Printf("[NVD] start upserting page %d: %d vulnerabilities, %d affected packages\n",
+				nextPage, len(vs), len(as))
+
 			if err := p.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 				for i, v := range vs {
 					if err := tx.Save(&v).Error; err != nil {
-						return fmt.Errorf("upsert vulnerability failed (page=%d idx=%d id=%s): %w", page, i, v.ID, err)
+						return fmt.Errorf("upsert vulnerability failed (page=%d idx=%d id=%s): %w",
+							nextPage, i, v.ID, err)
 					}
 					if (i+1)%1000 == 0 {
-						fmt.Printf("[NVD] page %d: upserted %d/%d vulnerabilities\n", page, i+1, len(vs))
+						fmt.Printf("[NVD] page %d: upserted %d/%d vulnerabilities\n", nextPage, i+1, len(vs))
 					}
 				}
 				if len(vs) > 0 {
-					fmt.Printf("[NVD] page %d: finished upserting vulnerabilities: %d\n", page, len(vs))
+					fmt.Printf("[NVD] page %d: finished upserting vulnerabilities: %d\n", nextPage, len(vs))
 				}
 
 				for i, ap := range as {
 					if err := tx.Save(&ap).Error; err != nil {
 						return fmt.Errorf(
 							"upsert affected_package failed (page=%d idx=%d vuln=%s pkg=%s): %w",
-							page, i, ap.VulnID, ap.PackageName, err,
+							nextPage, i, ap.VulnID, ap.PackageName, err,
 						)
 					}
 					if (i+1)%1000 == 0 {
-						fmt.Printf("[NVD] page %d: upserted %d/%d affected packages\n", page, i+1, len(as))
+						fmt.Printf("[NVD] page %d: upserted %d/%d affected packages\n", nextPage, i+1, len(as))
 					}
 				}
 				if len(as) > 0 {
-					fmt.Printf("[NVD] page %d: finished upserting affected packages: %d\n", page, len(as))
+					fmt.Printf("[NVD] page %d: finished upserting affected packages: %d\n", nextPage, len(as))
 				}
 				return nil
 			}); err != nil {
 				return err
 			}
 
-			fmt.Printf("[NVD] page %d: DB upsert completed\n", page)
-		}
+			fmt.Printf("[NVD] page %d: DB upsert completed\n", nextPage)
 
-		if pageInfo.ResultsPerPage <= 0 {
-			pageInfo.ResultsPerPage = pageSize
+			delete(pending, nextPage)
+			nextPage++
 		}
-		nextIndex := pageInfo.StartIndex + pageInfo.ResultsPerPage
-		if nextIndex >= pageInfo.TotalResults {
-			fmt.Printf("[NVD] reached last page for upsert %d (startIndex=%d, totalResults=%d)\n",
-				page, pageInfo.StartIndex, pageInfo.TotalResults)
-			break
-		}
-		startIndex = nextIndex
 	}
 
-	fmt.Println("[NVD] all pages upsert completed")
+	// 先尝试入库第 1 页
+	if err := upsertInOrder(); err != nil {
+		return err
+	}
+
+	// 等待其他页的解析结果
+	for remaining > 0 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case pr := <-resCh:
+			if pr.err != nil {
+				return pr.err
+			}
+			pending[pr.page] = pr
+			remaining--
+
+			if err := upsertInOrder(); err != nil {
+				return err
+			}
+		}
+	}
+
+	// 理论上 pending 应该已清空，如有遗漏再兜底一次
+	if err := upsertInOrder(); err != nil {
+		return err
+	}
+
+	fmt.Println("[NVD] all pages upsert completed (concurrent fetch+parse, ordered upsert)")
 	return nil
 }

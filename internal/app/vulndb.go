@@ -49,7 +49,7 @@ func (v *VulnDBService) Fetch(ctx context.Context, req *VulnDBRequest) error {
 	case string(fetcher.SourceNVD):
 		nvdFetcher := fetcher.NewNVDFetcher()
 		nvdParser := vulndb.NewNVDParser(nvdFetcher, v.db)
-		if err := nvdParser.UpsertDB(ctx, fetcher.Options{}); err != nil {
+		if err := nvdParser.UpsertDB(ctx, fetcher.Options{StartIndex: 112000}); err != nil {
 			return fmt.Errorf("fetch nvd advisories and upsert db failed: %w", err)
 		}
 		return nil
