@@ -74,3 +74,15 @@ func (Vulnerability) TableName() string {
 func (AffectedPackage) TableName() string {
 	return "affected_packages"
 }
+
+type PackageKey struct {
+	PackageName    string
+	PackageVersion string
+	OSFamily       string
+	OSVersion      string
+}
+
+type MatchedVuln struct {
+	Vulnerability   Vulnerability
+	AffectedPackage AffectedPackage
+}
