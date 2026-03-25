@@ -43,6 +43,9 @@ type CVEItem struct {
 	References     []Reference     `json:"references"`     // References 外部参考链接，如公告、补丁、PoC 等
 }
 
+// 解析nvd 返回的时间
+const nvdTimeLayoutMillis = "2006-01-02T15:04:05.000"
+
 // LangString 多语言字符串（通常用于描述、弱点说明等）
 type LangString struct {
 	Lang  string `json:"lang"`  // Lang 语言代码，例如 "en"、"zh-CN"
@@ -155,16 +158,9 @@ func NewNVDParser(f *fetcher.NVDFetcher, db *DB) *NVDParser {
 	}
 }
 
-// Parse 将 NVD Fetcher 返回的原始 JSON 解析为内部统一结构。
-func (p *NVDParser) Parse(ctx context.Context, opt fetcher.Options) (vs []Vulnerability, as []AffectedPackage, err error) {
-	raws, err := p.f.Fetch(ctx, opt)
-	if err != nil {
-		return nil, nil, err
-	}
-	if raws == nil {
-		return nil, nil, nil
-	}
-
+// ParsePage 解析一页 RawAdvisory JSON 为内部结构。
+// 该方法不负责翻页和写库，只处理传入 raws 中的数据。
+func (p *NVDParser) ParsePage(raws []fetcher.RawAdvisory) (vs []Vulnerability, as []AffectedPackage, err error) {
 	for _, raw := range raws {
 		var resp nvdResponse
 		if err := json.Unmarshal(raw.Payload, &resp); err != nil {
@@ -212,13 +208,12 @@ func (p *NVDParser) Parse(ctx context.Context, opt fetcher.Options) (vs []Vulner
 			v.Detail = enDesc
 
 			// 解析发布时间和更新时间
-			if t, parseErr := time.Parse(time.RFC3339, cve.Published); parseErr == nil {
+			if t, err := time.Parse(nvdTimeLayoutMillis, cve.Published); err == nil {
 				v.VulnPublishedAt = t
 			}
-			if t, parseErr := time.Parse(time.RFC3339, cve.LastModified); parseErr == nil {
+			if t, err := time.Parse(nvdTimeLayoutMillis, cve.LastModified); err == nil {
 				v.VulnUpdatedAt = t
 			}
-
 			// 解析 CWE 编号和描述
 			var cwes []string
 			var cweDetails []string
@@ -421,27 +416,151 @@ func derivePackageNameFromCPE(cpe string) (string, string, string) {
 	return vendor, product, version
 }
 
-func (p *NVDParser) UpsertDB(ctx context.Context, opt fetcher.Options) error {
-	vs, as, err := p.Parse(ctx, opt)
-	if err != nil {
-		return fmt.Errorf("parse nvd advisories failed: %w", err)
+// Parse 将 NVD 数据源按页拉取并解析为内部统一结构。
+func (p *NVDParser) Parse(ctx context.Context, opt fetcher.Options) (vs []Vulnerability, as []AffectedPackage, err error) {
+	startIndex := opt.StartIndex
+	pageSize := opt.PageSize
+	if pageSize <= 0 {
+		pageSize = p.f.PageSize
 	}
-	if len(vs) == 0 && len(as) == 0 {
-		return nil
+	if pageSize <= 0 {
+		pageSize = 2000
 	}
 
-	return p.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		for _, v := range vs {
-			if err := tx.Save(&v).Error; err != nil {
-				return fmt.Errorf("upsert vulnerability failed (id=%s): %w", v.ID, err)
-			}
+	page := 0
+
+	for {
+		page++
+		pageOpts := opt
+		pageOpts.StartIndex = startIndex
+		pageOpts.PageSize = pageSize
+
+		fmt.Printf("[NVD] fetching page %d (startIndex=%d, pageSize=%d)\n", page, startIndex, pageSize)
+
+		raws, pageInfo, err := p.f.FetchFromIndex(ctx, pageOpts, startIndex, pageSize)
+		if err != nil {
+			return nil, nil, err
 		}
-		for _, ap := range as {
-			if err := tx.Save(&ap).Error; err != nil {
-				return fmt.Errorf("upsert affected_package failed (vuln=%s pkg=%s): %w",
-					ap.VulnID, ap.PackageName, err)
-			}
+		if len(raws) == 0 {
+			fmt.Printf("[NVD] no more data, stop at page %d (startIndex=%d)\n", page, startIndex)
+			break
 		}
-		return nil
-	})
+
+		fmt.Printf("[NVD] fetched page %d: totalResults=%d, startIndex=%d, resultsPerPage=%d\n",
+			page, pageInfo.TotalResults, pageInfo.StartIndex, pageInfo.ResultsPerPage)
+
+		pageVs, pageAs, err := p.ParsePage(raws)
+		if err != nil {
+			return nil, nil, err
+		}
+		vs = append(vs, pageVs...)
+		as = append(as, pageAs...)
+
+		if pageInfo.ResultsPerPage <= 0 {
+			pageInfo.ResultsPerPage = pageSize
+		}
+		nextIndex := pageInfo.StartIndex + pageInfo.ResultsPerPage
+		if nextIndex >= pageInfo.TotalResults {
+			fmt.Printf("[NVD] reached last page %d (startIndex=%d, totalResults=%d)\n",
+				page, pageInfo.StartIndex, pageInfo.TotalResults)
+			break
+		}
+		startIndex = nextIndex
+	}
+
+	return vs, as, nil
+}
+
+func (p *NVDParser) UpsertDB(ctx context.Context, opt fetcher.Options) error {
+	startIndex := opt.StartIndex
+	pageSize := opt.PageSize
+	if pageSize <= 0 {
+		pageSize = p.f.PageSize
+	}
+	if pageSize <= 0 {
+		pageSize = 2000
+	}
+
+	page := 0
+
+	for {
+		page++
+		pageOpts := opt
+		pageOpts.StartIndex = startIndex
+		pageOpts.PageSize = pageSize
+
+		fmt.Printf("[NVD] fetching page %d for upsert (startIndex=%d, pageSize=%d)\n", page, startIndex, pageSize)
+
+		raws, pageInfo, err := p.f.FetchFromIndex(ctx, pageOpts, startIndex, pageSize)
+		if err != nil {
+			return fmt.Errorf("fetch nvd page failed (page=%d startIndex=%d): %w", page, startIndex, err)
+		}
+		if len(raws) == 0 {
+			fmt.Printf("[NVD] no more data for upsert, stop at page %d (startIndex=%d)\n", page, startIndex)
+			break
+		}
+
+		fmt.Printf("[NVD] fetched page %d for upsert: totalResults=%d, startIndex=%d, resultsPerPage=%d\n",
+			page, pageInfo.TotalResults, pageInfo.StartIndex, pageInfo.ResultsPerPage)
+
+		vs, as, err := p.ParsePage(raws)
+		if err != nil {
+			return fmt.Errorf("parse nvd page failed (page=%d startIndex=%d): %w", page, startIndex, err)
+		}
+
+		if len(vs) == 0 && len(as) == 0 {
+			fmt.Printf("[NVD] page %d has no parsed vulnerabilities or affected packages, skip upsert\n", page)
+		} else {
+			fmt.Printf("[NVD] start upserting page %d: %d vulnerabilities, %d affected packages\n", page, len(vs), len(as))
+
+			// 每页一个事务，边解析边入库
+			if err := p.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+				for i, v := range vs {
+					if err := tx.Save(&v).Error; err != nil {
+						return fmt.Errorf("upsert vulnerability failed (page=%d idx=%d id=%s): %w", page, i, v.ID, err)
+					}
+					if (i+1)%1000 == 0 {
+						fmt.Printf("[NVD] page %d: upserted %d/%d vulnerabilities\n", page, i+1, len(vs))
+					}
+				}
+				if len(vs) > 0 {
+					fmt.Printf("[NVD] page %d: finished upserting vulnerabilities: %d\n", page, len(vs))
+				}
+
+				for i, ap := range as {
+					if err := tx.Save(&ap).Error; err != nil {
+						return fmt.Errorf(
+							"upsert affected_package failed (page=%d idx=%d vuln=%s pkg=%s): %w",
+							page, i, ap.VulnID, ap.PackageName, err,
+						)
+					}
+					if (i+1)%1000 == 0 {
+						fmt.Printf("[NVD] page %d: upserted %d/%d affected packages\n", page, i+1, len(as))
+					}
+				}
+				if len(as) > 0 {
+					fmt.Printf("[NVD] page %d: finished upserting affected packages: %d\n", page, len(as))
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+
+			fmt.Printf("[NVD] page %d: DB upsert completed\n", page)
+		}
+
+		if pageInfo.ResultsPerPage <= 0 {
+			pageInfo.ResultsPerPage = pageSize
+		}
+		nextIndex := pageInfo.StartIndex + pageInfo.ResultsPerPage
+		if nextIndex >= pageInfo.TotalResults {
+			fmt.Printf("[NVD] reached last page for upsert %d (startIndex=%d, totalResults=%d)\n",
+				page, pageInfo.StartIndex, pageInfo.TotalResults)
+			break
+		}
+		startIndex = nextIndex
+	}
+
+	fmt.Println("[NVD] all pages upsert completed")
+	return nil
 }

@@ -20,6 +20,9 @@ type Options struct {
 	// 如果上游数据源不支持增量查询，实现可以选择忽略该字段。
 	Since *time.Time
 
+	StartIndex int // 分页参数
+	PageSize   int
+
 	// ETag / LastModified 用于 HTTP 缓存校验，一般按“数据源 + URL”维度持久化。
 	// 具体实现可以选择通过 RawAdvisory.Metadata 返回更新后的值。
 	ETag         string
