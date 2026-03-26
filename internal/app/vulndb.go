@@ -8,8 +8,9 @@ import (
 )
 
 type VulnDBRequest struct {
-	DataSource string
-	DBPath     string
+	DataSource    string
+	DBPath        string
+	SkipDownloads bool
 }
 
 type VulnDBService struct {
@@ -38,11 +39,13 @@ func (v *VulnDBService) Fetch(ctx context.Context, req *VulnDBRequest) error {
 		}
 	}
 
+	opt := fetcher.Options{SkipDownloads: req.SkipDownloads}
+
 	switch req.DataSource {
 	case string(fetcher.SourceAlpine):
 		alpineFetcher := fetcher.NewAlpineFetcher()
 		alpineParser := vulndb.NewAlpineParser(alpineFetcher, v.db)
-		if err := alpineParser.UpsertDB(ctx, fetcher.Options{}); err != nil {
+		if err := alpineParser.UpsertDB(ctx, opt); err != nil {
 			return fmt.Errorf("fetch alpine secdb and upsert db failed: %w", err)
 		}
 		return nil
@@ -50,7 +53,7 @@ func (v *VulnDBService) Fetch(ctx context.Context, req *VulnDBRequest) error {
 		nvdFetcher := fetcher.NewNVDFetcher()
 		nvdFetcher.MetaStore = vulndb.NewNVDMetaStore(v.db)
 		nvdParser := vulndb.NewNVDParser(nvdFetcher, v.db)
-		if err := nvdParser.UpsertDB(ctx, fetcher.Options{}); err != nil {
+		if err := nvdParser.UpsertDB(ctx, opt); err != nil {
 			return fmt.Errorf("fetch nvd advisories and upsert db failed: %w", err)
 		}
 		return nil

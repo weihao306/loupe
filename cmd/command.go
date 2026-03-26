@@ -23,9 +23,6 @@ for later image vulnerability scanning.`,
 	// Phase 0: packages command
 	imageTarFile string // 输入的 OCI 镜像 tar 文件路径（本地文件系统）
 	reportFormat string // 软件包清单输出格式（json/table）
-	// Phase 1: vulndb command
-	fetchSource string // 漏洞数据源标识（例如 alpine、nvd、osv、all）
-	dbPath      string // 漏洞数据库路径（SQLite 文件）
 )
 
 const versions = "0.0.2"

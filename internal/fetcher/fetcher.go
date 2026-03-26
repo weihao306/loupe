@@ -16,6 +16,7 @@ const (
 
 // Options 表示从远端漏洞数据源拉取数据时的通用参数。
 type Options struct {
+	SkipDownloads bool // 是否跳过数据下载
 	// Since 表示只希望获取在该时间点之后更新的公告。
 	// 如果上游数据源不支持增量查询，实现可以选择忽略该字段。
 	Since *time.Time

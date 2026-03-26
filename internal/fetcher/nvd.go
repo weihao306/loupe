@@ -433,10 +433,13 @@ func (f *NVDFetcher) fetchFromLocalFeeds(ctx context.Context) ([]RawAdvisory, er
 // Fetch 保留旧接口签名，但不再从远程 API 分页抓取，而是：
 //  1. 先根据本地 MetaStore / .meta 信息自动增量下载 feeds（DownloadFeeds）
 //  2. 再从本地 feeds 目录读取并返回 RawAdvisory 列表。
-func (f *NVDFetcher) Fetch(ctx context.Context, _ Options) ([]RawAdvisory, error) {
+func (f *NVDFetcher) Fetch(ctx context.Context, opts Options) ([]RawAdvisory, error) {
 	// 先拉取/更新所有 feeds，names 为空时会自动使用默认 year feeds。
-	if err := f.DownloadFeeds(ctx, nil); err != nil {
-		return nil, err
+
+	if !opts.SkipDownloads {
+		if err := f.DownloadFeeds(ctx, nil); err != nil {
+			return nil, err
+		}
 	}
 
 	advs, err := f.fetchFromLocalFeeds(ctx)

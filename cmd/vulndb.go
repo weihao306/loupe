@@ -8,6 +8,12 @@ import (
 	"github.com/spf13/cobra"
 )
 
+var (
+	vulndbSkipDownloads bool
+	fetchSource         string // 漏洞数据源标识（例如 alpine、nvd、osv、all）
+	dbPath              string // 漏洞数据库路径（SQLite 文件）
+)
+
 func vulndb() *cobra.Command {
 	vulndbCmd := &cobra.Command{
 		Use:   "vulndb",
@@ -44,8 +50,9 @@ This command will prepares data for later image vulnerability scanning.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			vulndb := app.NewVulnDBService()
 			req := &app.VulnDBRequest{
-				DataSource: fetchSource,
-				DBPath:     dbPath,
+				DataSource:    fetchSource,
+				DBPath:        dbPath,
+				SkipDownloads: vulndbSkipDownloads,
 			}
 			if err := vulndb.Fetch(cmd.Context(), req); err != nil {
 				fmt.Fprintf(os.Stderr, "vulndb command failed: %v\n", err)
@@ -56,6 +63,7 @@ This command will prepares data for later image vulnerability scanning.`,
 	}
 	fetchCmd.Flags().StringVarP(&fetchSource, "source", "s", "alpine", "vulnerability data source identifier (e.g. alpine, nvd, osv, all)")
 	fetchCmd.Flags().StringVarP(&dbPath, "database", "d", "vuln.db", "path to SQLite file used to store vulnerability data")
+	fetchCmd.Flags().BoolVar(&vulndbSkipDownloads, "skip-downloads", false, "skip downloading data and only parse existing local data files")
 
 	statsCmd := &cobra.Command{
 		Use:   "stats [flags]",
