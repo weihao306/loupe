@@ -1,105 +1,100 @@
 package fetcher
 
 import (
+	"bufio"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 )
 
-// NVDFetcher 从 NVD 官方 API 拉取原始漏洞数据。
-// 参考文档：
+// NVDFetcher 负责通过 NVD JSON 2.0 Feeds（.json.gz）下载并本地解析 CVE 数据。
 //
-//	https://nvd.nist.gov/developers/vulnerabilities
+// 工作流：
+//   1) DownloadFeeds: 根据给定的 feed 名称列表，从网络下载 .json.gz 到 LocalFeedDir；
+//      - 如未传入 names，则默认从 2002 年到当前年份的 year feeds 全量下载，
+//        即 nvdcve-2.0-2002.json.gz ... nvdcve-2.0-<current>.json.gz。
+//      - 下载前会先请求对应的 .meta 文件，并根据 lastModifiedDate 判断是否需要重新下载。
+//        对于 lastModifiedDate 与本地版本表一致的 feed，将跳过下载，以减少网络和解析压力。
+//   2) Fetch / FetchFromIndex: 直接从 LocalFeedDir 中读取 *.json.gz，解压并作为 RawAdvisory 返回；
+//   3) 上层 NVDParser 使用 ParsePage 解析 RawAdvisory.Payload（完整 JSON），无需关心来源。
 //
-// 这里只实现一个“按更新时间范围增量拉取”的最小版，
-// 并将每个漏洞 JSON 记录封装为 RawAdvisory。
-type NVDFetcher struct {
-	// BaseURL 为 NVD v2 漏洞 API 基础地址，默认：
-	//   https://services.nvd.nist.gov/rest/json/cves/2.0
-	BaseURL string
+// 元数据版本表在 internal/vulndb 中维护：
+//   - 表名：nvd_meta_versions
+//   - 用于记录每个 feed（例如 nvdcve-2.0-2024.json.gz）的 lastModifiedDate / sha256 等信息。
+//   - DownloadFeeds 会调用 MetaStore 接口读取和更新这些元信息。
 
-	// APIKey 如果提供，将通过 HTTP Header 传给 NVD，用于提高速率限制。
-	APIKey string
-
-	// PageSize 控制单次请求返回记录数，NVD 默认 20, 最大可到 2000。
-	// 若为 0，则使用默认 2000。
-	PageSize int
-
-	Client *http.Client
-
-	// MaxRetries 抓取失败时的最大重试次数（不含首次尝试）。
-	// 为 0 或负数时使用默认值 3。
-	MaxRetries int
-
-	// BaseDelay 重试的基础等待时间，实际等待为 BaseDelay * 2^(n-1)。
-	// 为 0 时使用默认值 2 秒。
-	BaseDelay time.Duration
+// NVDMetaVersion 存储在数据库中的单条 NVD feed 元信息记录（由 vulndb 模块定义）。
+// 这里定义一个精简接口，用于解耦 fetcher 与具体 DB 实现。
+type NVDMetaRecord struct {
+	FeedName         string
+	LastModifiedDate string
+	SHA256           string
 }
 
-// NewNVDFetcher 创建一个带默认 HTTP Client 的 NVDFetcher。
+// NVDMetaStore 抽象出 NVD feed 元信息在数据库中的读写接口。
+// 由 internal/vulndb 实现，并在构造 NVDFetcher 时注入。
+
+type NVDMetaStore interface {
+	GetNVDMeta(ctx context.Context, feedName string) (*NVDMetaRecord, error)
+	UpsertNVDMeta(ctx context.Context, meta *NVDMetaRecord) error
+}
+
+type NVDFetcher struct {
+	// JSON 2.0 Feeds（压缩包）下载基础地址，默认：https://nvd.nist.gov/feeds/json/cve/2.0
+	FeedBaseURL string
+
+	// HTTP 客户端，用于下载 .json.gz。若为空则使用 http.DefaultClient。
+	Client *http.Client
+
+	// MaxRetries 为下载失败时的最大重试次数（不含首次）。<=0 时使用默认值 3。
+	MaxRetries int
+
+	// BaseDelay 为重试的基础等待时间，实际等待为 BaseDelay * 2^(n-1)。<=0 时使用 2 秒。
+	BaseDelay time.Duration
+
+	// LocalFeedDir 为本地存放 NVD JSON 2.0 feed 压缩包（*.json.gz）的目录。
+	// 目录结构示例：
+	//   LocalFeedDir/
+	//     nvdcve-2.0-2002.json.gz
+	//     nvdcve-2.0-2003.json.gz
+	//     ...
+	//     nvdcve-2.0-2024.json.gz
+	//     nvdcve-2.0-2025.json.gz
+	//     nvdcve-2.0-modified.json.gz
+	LocalFeedDir string
+
+	// MetaStore 用于持久化 NVD feed 的 .meta 信息，以便下次运行时做增量判断。
+	MetaStore NVDMetaStore
+}
+
+// NewNVDFetcher 创建一个 NVDFetcher 实例，默认使用 NVD JSON 2.0 Feeds 模式。
 func NewNVDFetcher() *NVDFetcher {
 	return &NVDFetcher{
-		Client:     http.DefaultClient,
-		PageSize:   2000,
-		MaxRetries: 3,
-		BaseDelay:  2 * time.Second,
+		Client:      http.DefaultClient,
+		FeedBaseURL: "https://nvd.nist.gov/feeds/json/cve/2.0",
+		MaxRetries:  3,
+		BaseDelay:   2 * time.Second,
+		// 默认将本地 feed 目录设置为 ./data/nvd/cve，调用方也可以根据需要覆盖。
+		LocalFeedDir: "./data/nvd/cve",
 	}
 }
 
-// nvdTimeFormat 为 NVD API 要求的时间格式（UTC, ISO8601）。
-const nvdTimeFormat = "2006-01-02T15:04:05.000Z"
-
-// nvdResponse 用于解析 NVD v2 API 响应的分页信息。
 type nvdResponse struct {
 	TotalResults   int `json:"totalResults"`
 	ResultsPerPage int `json:"resultsPerPage"`
 	StartIndex     int `json:"startIndex"`
 }
 
-// buildNVDURL 根据 Options 构造请求 URL。
-func (f *NVDFetcher) buildNVDURL(base string, opt Options, startIndex int, pageSize int) (string, error) {
-	if base == "" {
-		base = "https://services.nvd.nist.gov/rest/json/cves/2.0"
-	}
-
-	u, err := url.Parse(base)
-	if err != nil {
-		return "", fmt.Errorf("nvd fetch: parse base url: %w", err)
-	}
-
-	q := u.Query()
-
-	// 分页参数
-	q.Set("startIndex", fmt.Sprintf("%d", startIndex))
-	if pageSize <= 0 {
-		pageSize = 2000
-	}
-	q.Set("resultsPerPage", fmt.Sprintf("%d", pageSize))
-
-	// 增量拉取：仅按 lastModStartDate/lastModEndDate
-	// 调用方通常会设置 Since 为上次同步时间。
-	if opt.Since != nil {
-		// NVD 要求 UTC
-		start := opt.Since.UTC()
-		q.Set("lastModStartDate", start.Format(nvdTimeFormat))
-		// 若调用方未指定结束时间，这里简单设置为 Now；
-		// 更精细的控制可以扩展 Options 字段。
-		now := time.Now().UTC()
-		q.Set("lastModEndDate", now.Format(nvdTimeFormat))
-	}
-
-	u.RawQuery = q.Encode()
-	return u.String(), nil
-}
-
-// doRequestWithRetry 执行带指数退避的 HTTP 请求重试逻辑。
-// 仅对网络错误以及 5xx/429 等错误状态码进行重试，
-// 并尽量遵守服务器返回的 Retry-After 头。
-func (f *NVDFetcher) doRequestWithRetry(ctx context.Context, req *http.Request) (*http.Response, error) {
+// doDownloadWithRetry 对单个 URL 执行带指数退避的 HTTP GET，并将响应体写入 w。
+func (f *NVDFetcher) doDownloadWithRetry(ctx context.Context, urlStr string, w io.Writer) error {
 	client := f.Client
 	if client == nil {
 		client = http.DefaultClient
@@ -118,196 +113,338 @@ func (f *NVDFetcher) doRequestWithRetry(ctx context.Context, req *http.Request) 
 
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if attempt > 0 {
-			// 指数退避：BaseDelay * 2^(attempt-1)
 			delay := baseDelay * time.Duration(1<<(attempt-1))
 			select {
 			case <-time.After(delay):
 			case <-ctx.Done():
-				return nil, ctx.Err()
+				return ctx.Err()
 			}
+		}
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, urlStr, nil)
+		if err != nil {
+			return fmt.Errorf("nvd download: new request %s: %w", urlStr, err)
 		}
 
 		resp, err := client.Do(req)
 		if err != nil {
-			lastErr = fmt.Errorf("nvd fetch: do request %s (attempt=%d): %w", req.URL, attempt+1, err)
+			lastErr = fmt.Errorf("nvd download: do request %s (attempt=%d): %w", urlStr, attempt+1, err)
 			continue
 		}
 
-		// 对 5xx 与 429 进行重试，其他状态码交由上层处理。
-		if resp.StatusCode == http.StatusTooManyRequests ||
-			resp.StatusCode == http.StatusServiceUnavailable ||
-			resp.StatusCode == http.StatusGatewayTimeout ||
-			(resp.StatusCode >= 500 && resp.StatusCode <= 599) {
-
-			// 获取 Retry-After 头，若存在则优先按其等待后重试。
-			if ra := resp.Header.Get("Retry-After"); ra != "" {
-				resp.Body.Close()
-				if seconds, parseErr := time.ParseDuration(ra + "s"); parseErr == nil {
-					select {
-					case <-time.After(seconds):
-					case <-ctx.Done():
-						return nil, ctx.Err()
-					}
-					continue
-				}
-			}
-
-			lastErr = fmt.Errorf("nvd fetch: bad status %s for %s (attempt=%d)", resp.Status, req.URL, attempt+1)
+		if resp.StatusCode != http.StatusOK {
+			lastErr = fmt.Errorf("nvd download: bad status %s for %s (attempt=%d)", resp.Status, urlStr, attempt+1)
 			resp.Body.Close()
 			continue
 		}
 
-		// 对于 2xx / 304 等非重试状态，直接返回给调用方。
-		return resp, nil
+		_, err = io.Copy(w, resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			lastErr = fmt.Errorf("nvd download: write body for %s (attempt=%d): %w", urlStr, attempt+1, err)
+			continue
+		}
+		return nil
 	}
 
 	if lastErr == nil {
-		lastErr = fmt.Errorf("nvd fetch: unknown error after %d attempts", maxRetries+1)
+		lastErr = fmt.Errorf("nvd download: unknown error after %d attempts", maxRetries+1)
 	}
-	return nil, lastErr
+	return lastErr
 }
 
-// FetchFromIndex 拉取指定起始位置和页大小的一页数据。
-// 由调用方控制翻页逻辑，可在每页处理后立即落库，避免聚合在内存中。
-func (f *NVDFetcher) FetchFromIndex(ctx context.Context, opt Options, startIndex int, pageSize int) ([]RawAdvisory, nvdResponse, error) {
-	baseURL := f.BaseURL
+// nvdMetaInfo 表示从 .meta 明文文件解析出的信息。
+type nvdMetaInfo struct {
+	LastModifiedDate string
+	Size             int64
+	ZipSize          int64
+	GZSize           int64
+	SHA256           string
+}
+
+// parseMetaContent 从 nvdcve-2.0-*.meta 内容中解析关键信息。
+func parseMetaContent(r io.Reader) (*nvdMetaInfo, error) {
+	scanner := bufio.NewScanner(r)
+	meta := &nvdMetaInfo{}
+
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, ":", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		key := strings.TrimSpace(parts[0])
+		value := strings.TrimSpace(parts[1])
+		switch key {
+		case "lastModifiedDate":
+			meta.LastModifiedDate = value
+		case "size":
+			if v, err := strconv.ParseInt(value, 10, 64); err == nil {
+				meta.Size = v
+			}
+		case "zipSize":
+			if v, err := strconv.ParseInt(value, 10, 64); err == nil {
+				meta.ZipSize = v
+			}
+		case "gzSize":
+			if v, err := strconv.ParseInt(value, 10, 64); err == nil {
+				meta.GZSize = v
+			}
+		case "sha256":
+			meta.SHA256 = value
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("nvd meta: scan meta file failed: %w", err)
+	}
+
+	if meta.LastModifiedDate == "" {
+		return nil, fmt.Errorf("nvd meta: missing lastModifiedDate")
+	}
+
+	return meta, nil
+}
+
+// fetchMetaInfo 从远端获取某个 feed 对应的 .meta 文件并解析。
+func (f *NVDFetcher) fetchMetaInfo(ctx context.Context, feedName string) (*nvdMetaInfo, error) {
+	base := f.FeedBaseURL
+	if base == "" {
+		base = "https://nvd.nist.gov/feeds/json/cve/2.0"
+	}
+	base = strings.TrimRight(base, "/")
+
+	// feedName 例如 nvdcve-2.0-2026.json.gz，对应的 meta 是去掉 .gz 后改为 .meta
+	trimmed := strings.TrimSuffix(feedName, ".gz")
+	metaName := strings.TrimSuffix(trimmed, ".json") + ".meta"
+	urlStr := base + "/" + metaName
+
 	client := f.Client
 	if client == nil {
 		client = http.DefaultClient
 	}
 
-	urlStr, err := f.buildNVDURL(baseURL, opt, startIndex, pageSize)
-	if err != nil {
-		return nil, nvdResponse{}, err
-	}
-
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, urlStr, nil)
 	if err != nil {
-		return nil, nvdResponse{}, fmt.Errorf("nvd fetch: new request for %s: %w", urlStr, err)
+		return nil, fmt.Errorf("nvd meta: new request %s: %w", urlStr, err)
 	}
 
-	// API Key（可选）
-	if f.APIKey != "" {
-		req.Header.Set("apiKey", f.APIKey)
-	}
-
-	// HTTP 条件请求头，与 AlpineFetcher 一致使用 Options 中字段
-	if opt.ETag != "" {
-		req.Header.Set("If-None-Match", opt.ETag)
-	}
-	if opt.LastModified != "" {
-		req.Header.Set("If-Modified-Since", opt.LastModified)
-	}
-
-	resp, err := f.doRequestWithRetry(ctx, req)
+	resp, err := client.Do(req)
 	if err != nil {
-		return nil, nvdResponse{}, err
+		return nil, fmt.Errorf("nvd meta: request %s failed: %w", urlStr, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("nvd meta: bad status %s for %s", resp.Status, urlStr)
 	}
 
-	var pageInfo nvdResponse
-	var advisories []RawAdvisory
-
-	func() {
-		defer resp.Body.Close()
-
-		// 304: 数据未变化，直接结束本轮同步
-		if resp.StatusCode == http.StatusNotModified {
-			return
-		}
-
-		if resp.StatusCode != http.StatusOK {
-			// NVD 可能返回 4xx/5xx；这里选择直接返回错误，
-			// 上层可重试或降级处理。
-			err = fmt.Errorf("nvd fetch: unexpected status %s for %s", resp.Status, urlStr)
-			return
-		}
-
-		body, readErr := io.ReadAll(resp.Body)
-		if readErr != nil {
-			err = fmt.Errorf("nvd fetch: read body %s: %w", urlStr, readErr)
-			return
-		}
-
-		// 解析分页信息：totalResults / resultsPerPage / startIndex
-		if unmarshalErr := json.Unmarshal(body, &pageInfo); unmarshalErr != nil {
-			// 无法解析分页信息时，保守起见只拉这一页。
-			pageInfo.ResultsPerPage = pageSize
-			pageInfo.StartIndex = startIndex
-			pageInfo.TotalResults = startIndex + pageSize
-		}
-
-		metadata := map[string]string{
-			"start_index": fmt.Sprintf("%d", startIndex),
-			"url":         urlStr,
-		}
-		if etag := resp.Header.Get("ETag"); etag != "" {
-			metadata["etag"] = etag
-		}
-		if lm := resp.Header.Get("Last-Modified"); lm != "" {
-			metadata["last_modified"] = lm
-		}
-
-		// 保持与原实现兼容：一页一个 RawAdvisory，Payload 为整页 JSON
-		if resp.StatusCode == http.StatusOK {
-			adv := RawAdvisory{
-				Source:   SourceNVD,
-				Payload:  body,
-				Metadata: metadata,
-			}
-			advisories = append(advisories, adv)
-		}
-	}()
-
+	meta, err := parseMetaContent(resp.Body)
 	if err != nil {
-		return nil, nvdResponse{}, err
+		return nil, fmt.Errorf("nvd meta: parse %s failed: %w", urlStr, err)
 	}
-
-	return advisories, pageInfo, nil
+	return meta, nil
 }
 
-// Fetch 从 NVD API 拉取一批原始漏洞公告，支持自动翻页，
-// 直到当前时间窗口内的数据全部读取完毕。
+// defaultFeedNames 根据当前年份生成从 2002 年开始的 year feeds 名称列表。
+// 例如：2002..2026 => nvdcve-2.0-2002.json.gz ... nvdcve-2.0-2026.json.gz。
+func defaultFeedNames() []string {
+	currentYear := time.Now().Year()
+	startYear := 2002
+	if currentYear < startYear {
+		currentYear = startYear
+	}
+
+	var names []string
+	for year := startYear; year <= currentYear; year++ {
+		name := "nvdcve-2.0-" + strconv.Itoa(year) + ".json.gz"
+		names = append(names, name)
+	}
+	return names
+}
+
+// DownloadFeeds 从 NVD 官方 JSON 2.0 Feeds 下载指定的压缩包到 LocalFeedDir。
 //
-// 保留该方法以兼容旧调用方，内部基于 FetchFromIndex 实现。
-func (f *NVDFetcher) Fetch(ctx context.Context, opt Options) ([]RawAdvisory, error) {
-	var result []RawAdvisory
-
-	startIndex := opt.StartIndex
-	pageSize := opt.PageSize
-	if pageSize <= 0 {
-		pageSize = f.PageSize
+// 如果 names 为空或全是空字符串，则自动使用默认 year feeds：
+//
+//	从 2002 年开始到当前年份（根据当前系统时间计算）。
+//
+// 对每个 feed，会先下载并解析对应的 .meta 文件，与本地 MetaStore 中记录的版本做比较：
+//   - 若 lastModifiedDate 相同，则跳过该 feed 的 .json.gz 下载；
+//   - 若不同或本地无记录，则下载 .json.gz，并在成功后更新 MetaStore 中该 feed 的记录。
+func (f *NVDFetcher) DownloadFeeds(ctx context.Context, names []string) error {
+	if f.LocalFeedDir == "" {
+		return fmt.Errorf("nvd download: LocalFeedDir is empty")
 	}
-	if pageSize <= 0 {
-		pageSize = 2000
+
+	if err := os.MkdirAll(f.LocalFeedDir, 0o755); err != nil {
+		return fmt.Errorf("nvd download: mkdir %s: %w", f.LocalFeedDir, err)
 	}
 
-	for {
-		pageAdvs, pageInfo, err := f.FetchFromIndex(ctx, opt, startIndex, pageSize)
+	// 过滤掉空字符串
+	filtered := make([]string, 0, len(names))
+	for _, n := range names {
+		if strings.TrimSpace(n) != "" {
+			filtered = append(filtered, strings.TrimSpace(n))
+		}
+	}
+	if len(filtered) == 0 {
+		filtered = defaultFeedNames()
+	}
+
+	base := f.FeedBaseURL
+	if base == "" {
+		base = "https://nvd.nist.gov/feeds/json/cve/2.0"
+	}
+	base = strings.TrimRight(base, "/")
+
+	for _, name := range filtered {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+
+		// 1) 获取远端 .meta，并与本地版本比较
+		var remoteMeta *nvdMetaInfo
+		var err error
+		if f.MetaStore != nil {
+			remoteMeta, err = f.fetchMetaInfo(ctx, name)
+			if err != nil {
+				return err
+			}
+
+			localMeta, err := f.MetaStore.GetNVDMeta(ctx, name)
+			if err != nil {
+				return fmt.Errorf("nvd download: get local meta for %s failed: %w", name, err)
+			}
+			// 仅当本地已有 meta 且对应的 .json.gz 文件也存在时，才根据 lastModifiedDate 跳过下载。
+			// 这样可以避免：文件曾经损坏或被手动删除，但 meta 记录仍为最新，导致永远 skip 的情况。
+			if localMeta != nil && localMeta.LastModifiedDate == remoteMeta.LastModifiedDate {
+				localPath := filepath.Join(f.LocalFeedDir, name)
+				if _, statErr := os.Stat(localPath); statErr == nil {
+					// 文件存在且元数据一致，安全跳过下载
+					fmt.Printf("[NVD] skip feed %s (lastModifiedDate unchanged: %s)\n", name, remoteMeta.LastModifiedDate)
+					continue
+				}
+				// 文件不存在或无法访问时，视为需要重新下载，避免坏文件/缺失文件被永远跳过。
+				fmt.Printf("[NVD] force re-download feed %s because local file is missing or inaccessible (lastModifiedDate=%s)\n", name, remoteMeta.LastModifiedDate)
+			}
+		}
+
+		urlStr := base + "/" + name
+		localPath := filepath.Join(f.LocalFeedDir, name)
+
+		tmpPath := localPath + ".tmp"
+		file, err := os.Create(tmpPath)
 		if err != nil {
-			return nil, err
-		}
-		if len(pageAdvs) == 0 {
-			break
-		}
-		result = append(result, pageAdvs...)
-
-		// 基于 NVD 返回的分页参数计算是否还有下一页
-		// 当 startIndex + resultsPerPage >= totalResults 时说明已是最后一页。
-		if pageInfo.ResultsPerPage <= 0 {
-			// 兜底：如果接口没给出有效的 resultsPerPage，则按当前配置翻下一页。
-			pageInfo.ResultsPerPage = pageSize
+			return fmt.Errorf("nvd download: create %s: %w", tmpPath, err)
 		}
 
-		nextIndex := pageInfo.StartIndex + pageInfo.ResultsPerPage
-		if nextIndex >= pageInfo.TotalResults {
-			break
+		if err := f.doDownloadWithRetry(ctx, urlStr, file); err != nil {
+			file.Close()
+			return err
+		}
+		file.Close()
+
+		if err := os.Rename(tmpPath, localPath); err != nil {
+			return fmt.Errorf("nvd download: rename %s -> %s: %w", tmpPath, localPath, err)
 		}
 
-		startIndex = nextIndex
+		// 2) 更新本地 MetaStore 记录
+		if f.MetaStore != nil && remoteMeta != nil {
+			rec := &NVDMetaRecord{
+				FeedName:         name,
+				LastModifiedDate: remoteMeta.LastModifiedDate,
+				SHA256:           remoteMeta.SHA256,
+			}
+			if err := f.MetaStore.UpsertNVDMeta(ctx, rec); err != nil {
+				return fmt.Errorf("nvd download: upsert meta for %s failed: %w", name, err)
+			}
+		}
 	}
 
-	if len(result) == 0 {
+	return nil
+}
+
+// fetchFromLocalFeeds 从 LocalFeedDir 目录中读取所有 NVD JSON 2.0 feed
+// 压缩包（*.json.gz），按文件名匹配并依次解压加载为 RawAdvisory。
+func (f *NVDFetcher) fetchFromLocalFeeds(ctx context.Context) ([]RawAdvisory, error) {
+	if f.LocalFeedDir == "" {
+		return nil, fmt.Errorf("nvd local feed: LocalFeedDir is empty")
+	}
+
+	pattern := filepath.Join(f.LocalFeedDir, "nvdcve-2.0-*.json.gz")
+	paths, err := filepath.Glob(pattern)
+	if err != nil {
+		return nil, fmt.Errorf("nvd local feed: glob %s: %w", pattern, err)
+	}
+	if len(paths) == 0 {
 		return nil, nil
 	}
-	return result, nil
+
+	var advisories []RawAdvisory
+
+	for _, p := range paths {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		default:
+		}
+
+		file, err := os.Open(p)
+		if err != nil {
+			return nil, fmt.Errorf("nvd local feed: open %s: %w", p, err)
+		}
+
+		gzr, err := gzip.NewReader(file)
+		if err != nil {
+			file.Close()
+			return nil, fmt.Errorf("nvd local feed: new gzip reader %s: %w", p, err)
+		}
+
+		data, err := io.ReadAll(gzr)
+		gzr.Close()
+		file.Close()
+		if err != nil {
+			return nil, fmt.Errorf("nvd local feed: read %s: %w", p, err)
+		}
+
+		// 简单校验 JSON 结构是否为对象，防止文件损坏
+		var tmp map[string]interface{}
+		if err := json.Unmarshal(data, &tmp); err != nil {
+			return nil, fmt.Errorf("nvd local feed: invalid json in %s: %w", p, err)
+		}
+
+		advisories = append(advisories, RawAdvisory{
+			Source:  SourceNVD,
+			Payload: data,
+			Metadata: map[string]string{
+				"file_path": p,
+			},
+		})
+	}
+
+	return advisories, nil
+}
+
+// Fetch 保留旧接口签名，但不再从远程 API 分页抓取，而是：
+//  1. 先根据本地 MetaStore / .meta 信息自动增量下载 feeds（DownloadFeeds）
+//  2. 再从本地 feeds 目录读取并返回 RawAdvisory 列表。
+func (f *NVDFetcher) Fetch(ctx context.Context, _ Options) ([]RawAdvisory, error) {
+	// 先拉取/更新所有 feeds，names 为空时会自动使用默认 year feeds。
+	if err := f.DownloadFeeds(ctx, nil); err != nil {
+		return nil, err
+	}
+
+	advs, err := f.fetchFromLocalFeeds(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(advs) == 0 {
+		return nil, nil
+	}
+	return advs, nil
 }

@@ -3,6 +3,7 @@ package vulndb
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"runtime"
 	"strings"
@@ -11,11 +12,16 @@ import (
 	"loupe/internal/fetcher"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // NVD v2 JSON struct NVD 响应顶层结构
-// 对应 NVD v2 接口返回的 JSON 数据
+// 对应 NVD v2 接口返回的 JSON 数据（无论来源是 API 还是 JSON 2.0 Feeds）
 // https://nvd.nist.gov/developers/vulnerabilities-v2
+// https://nvd.nist.gov/vuln/data-feeds#JSON_FEED
+//
+// JSON 2.0 Feeds 的结构与 v2 API 在 vulnerabilities[*].cve 这一层是一致的，
+// 因此仍沿用原来的 nvdResponse / CVEItem 定义。
 type nvdResponse struct {
 	// Vulnerabilities 漏洞列表，每一项包含一条完整的 CVE 记录
 	Vulnerabilities []struct {
@@ -153,20 +159,18 @@ type NVDParser struct {
 }
 
 func NewNVDParser(f *fetcher.NVDFetcher, db *DB) *NVDParser {
-	return &NVDParser{
-		f:  f,
-		db: db.orm,
-	}
+	return &NVDParser{f: f, db: db.orm}
 }
 
-// ParsePage 解析一页 RawAdvisory JSON 为内部结构。
-// 该方法不负责翻页和写库，只处理传入 raws 中的数据。
+// ParsePage 解析一批 RawAdvisory JSON 为内部结构。
+// 注意：在使用 JSON 2.0 Feeds 模式时，每个 RawAdvisory 对应一个完整的
+// nvdcve-2.0-*.json 文件（可能包含大量 CVE）。
 func (p *NVDParser) ParsePage(raws []fetcher.RawAdvisory) (vs []Vulnerability, as []AffectedPackage, err error) {
 	for _, raw := range raws {
 		var resp nvdResponse
 		if err := json.Unmarshal(raw.Payload, &resp); err != nil {
 			// 解析失败时仅打印日志，不中断整个批次
-			fmt.Printf("ERROR: unmarshal nvd advisory failed: %v\n", err)
+			fmt.Printf("ERROR: unmarshal nvd advisory failed (file=%s): %v\n", raw.Metadata["file_path"], err)
 			continue
 		}
 
@@ -417,69 +421,80 @@ func derivePackageNameFromCPE(cpe string) (string, string, string) {
 	return vendor, product, version
 }
 
-// normalizePageOptions 规范化分页配置，复用在 Parse / UpsertDB 中。
-func (p *NVDParser) normalizePageOptions(opt fetcher.Options) (startIndex, pageSize int, baseOpt fetcher.Options) {
-	startIndex = opt.StartIndex
-	pageSize = opt.PageSize
-	if pageSize <= 0 {
-		pageSize = p.f.PageSize
-	}
-	if pageSize <= 0 {
-		pageSize = 2000
-	}
-	baseOpt = opt
-	return
-}
-
-// Parse 将 NVD 数据源按页拉取并解析为内部统一结构。
+// Parse 将 NVD 本地 JSON 2.0 Feeds 解析为内部统一结构。
+//
+// 由于 NVDFetcher 已经不再做远程分页，而是直接从本地目录读取所有
+// nvdcve-2.0-*.json.gz，因此这里也不再需要分页参数和翻页控制，
+// 直接调用 Fetcher.Fetch 即可。
 func (p *NVDParser) Parse(ctx context.Context, opt fetcher.Options) (vs []Vulnerability, as []AffectedPackage, err error) {
-	startIndex, pageSize, baseOpt := p.normalizePageOptions(opt)
-
-	page := 0
-
-	for {
-		page++
-		pageOpts := baseOpt
-		pageOpts.StartIndex = startIndex
-		pageOpts.PageSize = pageSize
-
-		fmt.Printf("[NVD] fetching page %d (startIndex=%d, pageSize=%d)\n", page, startIndex, pageSize)
-
-		raws, pageInfo, err := p.f.FetchFromIndex(ctx, pageOpts, startIndex, pageSize)
-		if err != nil {
-			return nil, nil, err
-		}
-		if len(raws) == 0 {
-			fmt.Printf("[NVD] no more data, stop at page %d (startIndex=%d)\n", page, startIndex)
-			break
-		}
-
-		fmt.Printf("[NVD] fetched page %d: totalResults=%d, startIndex=%d, resultsPerPage=%d\n",
-			page, pageInfo.TotalResults, pageInfo.StartIndex, pageInfo.ResultsPerPage)
-
-		pageVs, pageAs, err := p.ParsePage(raws)
-		if err != nil {
-			return nil, nil, err
-		}
-		vs = append(vs, pageVs...)
-		as = append(as, pageAs...)
-
-		if pageInfo.ResultsPerPage <= 0 {
-			pageInfo.ResultsPerPage = pageSize
-		}
-		nextIndex := pageInfo.StartIndex + pageInfo.ResultsPerPage
-		if nextIndex >= pageInfo.TotalResults {
-			fmt.Printf("[NVD] reached last page %d (startIndex=%d, totalResults=%d)\n",
-				page, pageInfo.StartIndex, pageInfo.TotalResults)
-			break
-		}
-		startIndex = nextIndex
+	raws, err := p.f.Fetch(ctx, opt)
+	if err != nil {
+		return nil, nil, err
 	}
+
+	fmt.Printf("[NVD] start parsing local JSON 2.0 feeds\n")
+
+	if len(raws) == 0 {
+		fmt.Printf("[NVD] no local NVD feeds found, nothing to parse\n")
+		return nil, nil, nil
+	}
+
+	fmt.Printf("[NVD] fetched %d local NVD feed file(s)\n", len(raws))
+
+	pageVs, pageAs, err := p.parsePageConcurrent(raws)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	vs = append(vs, pageVs...)
+	as = append(as, pageAs...)
 
 	return vs, as, nil
 }
 
-// parsePageConcurrent 对一页 raws 做并发解析。
+// UpsertDB 从本地 NVD JSON 2.0 Feeds 解析漏洞数据并写入数据库（插入或更新）。
+//
+// 语义：
+//   - 对于已存在的漏洞（同 ID），执行更新（覆盖 Summary、Detail、CVSS 等字段）；
+//   - 对于不存在的漏洞，执行插入；
+//   - AffectedPackage 采用简单策略：先删除 ecosystem="nvd" 的所有记录，再批量插入最新的。
+func (p *NVDParser) UpsertDB(ctx context.Context, opt fetcher.Options) error {
+	vs, as, err := p.Parse(ctx, opt)
+	if err != nil {
+		return fmt.Errorf("[NVD] parse local feeds failed: %w", err)
+	}
+	if len(vs) == 0 {
+		fmt.Printf("[NVD] UpsertDB: no vulnerabilities parsed from local feeds\n")
+		return nil
+	}
+
+	fmt.Printf("[NVD] UpsertDB: parsed %d vulnerabilities, %d affected packages\n", len(vs), len(as))
+
+	return p.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// 1) upsert vulnerabilities
+		for _, v := range vs {
+			if err := tx.Save(&v).Error; err != nil {
+				return fmt.Errorf("[NVD] upsert vulnerability %s failed: %w", v.ID, err)
+			}
+		}
+
+		// 2) upsert affected packages：简单策略：
+		//    - 先删除所有 ecosystem = "nvd" 的 AffectedPackage 记录；
+		//    - 再插入当前批次解析出的最新记录。
+		if err := tx.Where("ecosystem = ?", "nvd").Delete(&AffectedPackage{}).Error; err != nil {
+			return fmt.Errorf("[NVD] delete old affected packages failed: %w", err)
+		}
+		if len(as) > 0 {
+			if err := tx.Create(&as).Error; err != nil {
+				return fmt.Errorf("[NVD] insert affected packages failed: %w", err)
+			}
+		}
+
+		return nil
+	})
+}
+
+// parsePageConcurrent 对一批 raws 做并发解析。
 // 解析逻辑复用 ParsePage，行为保持一致，仅在多核上并行处理多条 RawAdvisory。
 func (p *NVDParser) parsePageConcurrent(raws []fetcher.RawAdvisory) ([]Vulnerability, []AffectedPackage, error) {
 	// 数据量很小时直接串行，避免 goroutine 开销
@@ -497,270 +512,111 @@ func (p *NVDParser) parsePageConcurrent(raws []fetcher.RawAdvisory) ([]Vulnerabi
 	}
 
 	type result struct {
-		vs []Vulnerability
-		as []AffectedPackage
+		vs  []Vulnerability
+		as  []AffectedPackage
+		err error
 	}
 
-	rawCh := make(chan fetcher.RawAdvisory)
-	resCh := make(chan result)
-	// 错误通道带缓冲，避免 goroutine 阻塞
-	errCh := make(chan error, workerNum)
+	jobs := make(chan fetcher.RawAdvisory, len(raws))
+	results := make(chan result, len(raws))
 
-	// 启动 worker 并发解析
 	for i := 0; i < workerNum; i++ {
 		go func() {
-			for r := range rawCh {
-				pageVs, pageAs, err := p.ParsePage([]fetcher.RawAdvisory{r})
-				if err != nil {
-					// 当前 ParsePage 实现不会返回错误，这里为了兼容未来改动
-					errCh <- err
-					return
-				}
-				if len(pageVs) > 0 || len(pageAs) > 0 {
-					resCh <- result{vs: pageVs, as: pageAs}
-				}
+			for raw := range jobs {
+				pageVs, pageAs, err := p.ParsePage([]fetcher.RawAdvisory{raw})
+				results <- result{vs: pageVs, as: pageAs, err: err}
 			}
 		}()
 	}
 
-	// 投递任务
-	go func() {
-		for _, r := range raws {
-			rawCh <- r
-		}
-		close(rawCh)
-	}()
+	for _, r := range raws {
+		jobs <- r
+	}
+	close(jobs)
 
 	var (
 		allVs []Vulnerability
 		allAs []AffectedPackage
-		// 这里用计数控制循环终止
-		doneN int
-		total = len(raws)
 	)
 
-	for doneN < total {
-		select {
-		case err := <-errCh:
-			// 收到错误立即返回
-			return nil, nil, err
-		case res := <-resCh:
-			allVs = append(allVs, res.vs...)
-			allAs = append(allAs, res.as...)
-			doneN++
+	for i := 0; i < len(raws); i++ {
+		res := <-results
+		if res.err != nil {
+			return nil, nil, res.err
 		}
+		allVs = append(allVs, res.vs...)
+		allAs = append(allAs, res.as...)
 	}
 
 	return allVs, allAs, nil
 }
 
-func (p *NVDParser) UpsertDB(ctx context.Context, opts fetcher.Options) error {
-	startIndex, pageSize, baseOpt := p.normalizePageOptions(opts)
-
-	fmt.Printf("[NVD] probing first page for upsert (startIndex=%d, pageSize=%d)\n", startIndex, pageSize)
-
-	firstRaws, firstInfo, err := p.f.FetchFromIndex(ctx, opts, startIndex, pageSize)
-	if err != nil {
-		return fmt.Errorf("fetch first nvd page failed for upsert: %w", err)
-	}
-	if len(firstRaws) == 0 || firstInfo.TotalResults == 0 {
-		fmt.Println("[NVD] no data for upsert")
-		return nil
-	}
-
-	totalResults := firstInfo.TotalResults
-	if firstInfo.ResultsPerPage > 0 {
-		pageSize = firstInfo.ResultsPerPage
-	}
-	totalPages := (totalResults + pageSize - 1) / pageSize
-
-	fmt.Printf("[NVD] upsert concurrent: totalResults=%d, pageSize=%d, totalPages=%d\n",
-		totalResults, pageSize, totalPages)
-
-	type pageResult struct {
-		page int
-		vs   []Vulnerability
-		as   []AffectedPackage
-		err  error
-	}
-
-	pageCh := make(chan int)
-	resCh := make(chan pageResult)
-
-	workerNum := runtime.NumCPU()
-	if workerNum > 8 {
-		workerNum = 8
-	}
-	if workerNum < 2 {
-		workerNum = 2
-	}
-
-	// worker：并发抓取 + 并发解析
-	for i := 0; i < workerNum; i++ {
-		go func() {
-			for pg := range pageCh {
-				// 计算该页 startIndex
-				sIdx := startIndex + (pg-1)*pageSize
-
-				opts := baseOpt
-				opts.StartIndex = sIdx
-				opts.PageSize = pageSize
-
-				fmt.Printf("[NVD] [worker] fetching page %d for upsert (startIndex=%d, pageSize=%d)\n",
-					pg, sIdx, pageSize)
-
-				raws, pageInfo, err := p.f.FetchFromIndex(ctx, opts, sIdx, pageSize)
-				if err != nil {
-					resCh <- pageResult{
-						page: pg,
-						err:  fmt.Errorf("fetch nvd page failed (page=%d startIndex=%d): %w", pg, sIdx, err),
-					}
-					continue
-				}
-				if len(raws) == 0 {
-					fmt.Printf("[NVD] [worker] page %d has no data for upsert\n", pg)
-					resCh <- pageResult{page: pg}
-					continue
-				}
-
-				fmt.Printf("[NVD] [worker] fetched page %d for upsert: totalResults=%d, startIndex=%d, resultsPerPage=%d\n",
-					pg, pageInfo.TotalResults, pageInfo.StartIndex, pageInfo.ResultsPerPage)
-
-				vs, as, err := p.parsePageConcurrent(raws)
-				if err != nil {
-					resCh <- pageResult{
-						page: pg,
-						err:  fmt.Errorf("parse nvd page failed (page=%d startIndex=%d): %w", pg, sIdx, err),
-					}
-					continue
-				}
-
-				resCh <- pageResult{
-					page: pg,
-					vs:   vs,
-					as:   as,
-				}
-			}
-		}()
-	}
-
-	// 把 2..totalPages 投递到 pageCh；page=1 用 firstRaws 直接解析
-	go func() {
-		for pg := 2; pg <= totalPages; pg++ {
-			pageCh <- pg
+// GetNVDMeta 查询指定 feed 的 SourceMetaVersion 记录（Source 固定为 "nvd"）。
+func (db *DB) GetNVDMeta(ctx context.Context, feedName string) (*SourceMetaVersion, error) {
+	var meta SourceMetaVersion
+	if err := db.orm.WithContext(ctx).
+		Where("source = ? AND feed_name = ?", "nvd", feedName).
+		First(&meta).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
 		}
-		close(pageCh)
-	}()
-
-	// 先处理 page=1 的解析
-	fmt.Printf("[NVD] parsing first page for upsert (page=1, startIndex=%d)\n", startIndex)
-	firstVs, firstAs, err := p.parsePageConcurrent(firstRaws)
-	if err != nil {
-		return fmt.Errorf("parse first nvd page failed for upsert: %w", err)
+		return nil, fmt.Errorf("get NVD meta failed (feed=%s): %w", feedName, err)
 	}
+	return &meta, nil
+}
 
-	// 结果缓冲：page -> pageResult
-	pending := make(map[int]pageResult, totalPages)
-	nextPage := 1               // 下一个期待入库的页号
-	remaining := totalPages - 1 // 剩余等待的 worker 结果数（2..totalPages）
-
-	// 将第 1 页先放入 pending，后面统一按顺序入库
-	pending[1] = pageResult{
-		page: 1,
-		vs:   firstVs,
-		as:   firstAs,
+// UpsertNVDMeta 插入或更新指定 feed 的 SourceMetaVersion 记录（Source 固定为 "nvd"）。
+func (db *DB) UpsertNVDMeta(ctx context.Context, meta *SourceMetaVersion) error {
+	if meta == nil || strings.TrimSpace(meta.FeedName) == "" {
+		return fmt.Errorf("empty NVD meta feed name")
 	}
+	meta.Source = "nvd"
 
-	// 一个小工具函数：如果 pending 里已经有 nextPage，就执行 upsert，并推进 nextPage
-	upsertInOrder := func() error {
-		for {
-			pr, ok := pending[nextPage]
-			if !ok {
-				return nil
-			}
-
-			// 一页一个事务
-			vs := pr.vs
-			as := pr.as
-
-			if len(vs) == 0 && len(as) == 0 {
-				fmt.Printf("[NVD] page %d has no parsed vulnerabilities or affected packages, skip upsert\n", nextPage)
-				delete(pending, nextPage)
-				nextPage++
-				continue
-			}
-
-			fmt.Printf("[NVD] start upserting page %d: %d vulnerabilities, %d affected packages\n",
-				nextPage, len(vs), len(as))
-
-			if err := p.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-				for i, v := range vs {
-					if err := tx.Save(&v).Error; err != nil {
-						return fmt.Errorf("upsert vulnerability failed (page=%d idx=%d id=%s): %w",
-							nextPage, i, v.ID, err)
-					}
-					if (i+1)%1000 == 0 {
-						fmt.Printf("[NVD] page %d: upserted %d/%d vulnerabilities\n", nextPage, i+1, len(vs))
-					}
-				}
-				if len(vs) > 0 {
-					fmt.Printf("[NVD] page %d: finished upserting vulnerabilities: %d\n", nextPage, len(vs))
-				}
-
-				for i, ap := range as {
-					if err := tx.Save(&ap).Error; err != nil {
-						return fmt.Errorf(
-							"upsert affected_package failed (page=%d idx=%d vuln=%s pkg=%s): %w",
-							nextPage, i, ap.VulnID, ap.PackageName, err,
-						)
-					}
-					if (i+1)%1000 == 0 {
-						fmt.Printf("[NVD] page %d: upserted %d/%d affected packages\n", nextPage, i+1, len(as))
-					}
-				}
-				if len(as) > 0 {
-					fmt.Printf("[NVD] page %d: finished upserting affected packages: %d\n", nextPage, len(as))
-				}
-				return nil
-			}); err != nil {
-				return err
-			}
-
-			fmt.Printf("[NVD] page %d: DB upsert completed\n", nextPage)
-
-			delete(pending, nextPage)
-			nextPage++
-		}
+	// 使用 (source, feed_name) 作为唯一键做真正的 UPSERT，避免重复 INSERT 触发唯一约束。
+	if err := db.orm.WithContext(ctx).
+		Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "source"}, {Name: "feed_name"}},
+			DoUpdates: clause.AssignmentColumns([]string{"last_modified", "checksum", "updated_at"}),
+		}).
+		Create(meta).Error; err != nil {
+		return fmt.Errorf("upsert NVD meta failed (feed=%s): %w", meta.FeedName, err)
 	}
-
-	// 先尝试入库第 1 页
-	if err := upsertInOrder(); err != nil {
-		return err
-	}
-
-	// 等待其他页的解析结果
-	for remaining > 0 {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case pr := <-resCh:
-			if pr.err != nil {
-				return pr.err
-			}
-			pending[pr.page] = pr
-			remaining--
-
-			if err := upsertInOrder(); err != nil {
-				return err
-			}
-		}
-	}
-
-	// 理论上 pending 应该已清空，如有遗漏再兜底一次
-	if err := upsertInOrder(); err != nil {
-		return err
-	}
-
-	fmt.Println("[NVD] all pages upsert completed (concurrent fetch+parse, ordered upsert)")
 	return nil
+}
+
+// nvdMetaStoreAdapter 将 DB 的 SourceMetaVersion 封装成 fetcher.NVDMetaStore
+type nvdMetaStoreAdapter struct {
+	db *DB
+}
+
+// NewNVDMetaStore 对外提供一个 fetcher.NVDMetaStore 实现
+func NewNVDMetaStore(db *DB) fetcher.NVDMetaStore {
+	return &nvdMetaStoreAdapter{db: db}
+}
+
+// GetNVDMeta 实现 fetcher.NVDMetaStore 接口，从 DB 读取并转换成 NVDMetaRecord
+func (a *nvdMetaStoreAdapter) GetNVDMeta(ctx context.Context, feedName string) (*fetcher.NVDMetaRecord, error) {
+	meta, err := a.db.GetNVDMeta(ctx, feedName)
+	if err != nil || meta == nil {
+		return nil, err
+	}
+	return &fetcher.NVDMetaRecord{
+		FeedName:         meta.FeedName,
+		LastModifiedDate: meta.LastModified,
+		SHA256:           meta.Checksum,
+	}, nil
+}
+
+// UpsertNVDMeta 实现 fetcher.NVDMetaStore 接口，将 NVDMetaRecord 写入 DB
+func (a *nvdMetaStoreAdapter) UpsertNVDMeta(ctx context.Context, rec *fetcher.NVDMetaRecord) error {
+	if rec == nil {
+		return fmt.Errorf("nil NVD meta record")
+	}
+
+	meta := &SourceMetaVersion{
+		FeedName:     rec.FeedName,
+		LastModified: rec.LastModifiedDate,
+		Checksum:     rec.SHA256,
+	}
+	return a.db.UpsertNVDMeta(ctx, meta)
 }

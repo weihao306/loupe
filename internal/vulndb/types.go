@@ -8,6 +8,7 @@ import (
 
 // Vulnerability 表示单条漏洞记录的元数据
 // 包含漏洞 ID、来源、概要、严重性、CWE、参考链接以及发布时间和更新时间等信息
+
 type Vulnerability struct {
 	ID              string         `gorm:"primaryKey;comment:漏洞ID"`                           // 漏洞唯一标识符
 	Source          string         `gorm:"index:idx_severity_source,priority:1;comment:来源"`   // 漏洞来源（例如 NVD、GitHub Advisory 等）
@@ -75,6 +76,35 @@ func (AffectedPackage) TableName() string {
 	return "affected_packages"
 }
 
+// SourceMetaVersion 是一个通用的“上游数据源版本记录”结构，可应用于 NVD、Alpine、OSV 等。
+//
+// 设计目标：
+//   - 以 (Source, FeedName) 唯一标识一条上游数据源的 feed 或文件；
+//   - LastModified 保存上游返回的“最后修改时间”（如 NVD .meta 的 lastModifiedDate）；
+//   - Checksum 保存上游提供的校验值（如 sha256），用于强校验或排查问题。
+//
+// 示例：
+//
+//	Source   = "nvd"
+//	FeedName = "nvdcve-2.0-2026.json.gz"
+//	LastModified = "2026-03-25T03:00:01-04:00"
+//	Checksum = "ACDB8FD3...A6601"（来自 .meta 中的 sha256）
+type SourceMetaVersion struct {
+	ID           uint           `gorm:"primaryKey;autoIncrement"`
+	Source       string         `gorm:"size:32;uniqueIndex:idx_source_feed,priority:1;not null;comment:数据源标识，例如 nvd/alpine/osv"`
+	FeedName     string         `gorm:"size:255;uniqueIndex:idx_source_feed,priority:2;not null;comment:上游 feed 文件名或唯一键"`
+	LastModified string         `gorm:"size:128;comment:上游返回的最后修改时间或版本标识"`
+	Checksum     string         `gorm:"size:128;comment:上游返回的校验值，如 sha256"`
+	CreatedAt    time.Time      `gorm:"type:datetime;autoCreateTime"`
+	UpdatedAt    time.Time      `gorm:"type:datetime;autoUpdateTime"`
+	DeletedAt    gorm.DeletedAt `gorm:"index"`
+}
+
+func (SourceMetaVersion) TableName() string {
+	return "source_meta_versions"
+}
+
+// PackageKey, MatchedVuln 等保持不变
 type PackageKey struct {
 	PackageName    string
 	PackageVersion string
