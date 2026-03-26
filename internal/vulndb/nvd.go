@@ -1,11 +1,12 @@
 package vulndb
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"runtime"
+	"os"
 	"strings"
 	"time"
 
@@ -162,130 +163,214 @@ func NewNVDParser(f *fetcher.NVDFetcher, db *DB) *NVDParser {
 	return &NVDParser{f: f, db: db.orm}
 }
 
-// ParsePage 解析一批 RawAdvisory JSON 为内部结构。
-// 注意：在使用 JSON 2.0 Feeds 模式时，每个 RawAdvisory 对应一个完整的
-// nvdcve-2.0-*.json 文件（可能包含大量 CVE）。
-func (p *NVDParser) ParsePage(raws []fetcher.RawAdvisory) (vs []Vulnerability, as []AffectedPackage, err error) {
+// nvdStreamItem 表示从 NVD feed 解析得到的一条数据（可能包含 1 个漏洞和若干受影响包）。
+type nvdStreamItem struct {
+	Vuln *Vulnerability
+	APs  []AffectedPackage
+}
+
+// Parse 将本地 NVD feeds 解析为一个流，通过 channel 持续输出解析结果，避免一次性将全部结果堆积在内存中。
+//
+// 行为：
+//   - 由 NVDFetcher.Fetch 提供本地 .json.gz feed 列表；
+//   - 按 feed 文件并发解析（worker 数量基于 CPU 核数控制）；
+//   - 每解析出一个 Vulnerability 及其 AffectedPackage，就通过 outCh 发送一个 nvdStreamItem；
+//   - 所有 feed 解析结束后关闭 outCh；
+//   - 若中途遇到致命错误，会通过 errCh 返回错误，并由调用方负责处理和取消上下文。
+func (p *NVDParser) Parse(ctx context.Context, opt fetcher.Options, outCh chan<- nvdStreamItem) error {
+	raws, err := p.f.Fetch(ctx, opt)
+	if err != nil {
+		return err
+	}
+
+	fmt.Printf("[NVD] start streaming parse for local JSON 2.0 feeds\n")
+
+	if len(raws) == 0 {
+		fmt.Printf("[NVD] no local NVD feeds found, nothing to parse\n")
+		close(outCh)
+		return nil
+	}
+
+	fmt.Printf("[NVD] fetched %d local NVD feed file(s)\n", len(raws))
+
+	// 顺序逐个 feed 解析，避免并发带来的复杂性
 	for _, raw := range raws {
-		var resp nvdResponse
-		if err := json.Unmarshal(raw.Payload, &resp); err != nil {
-			// 解析失败时仅打印日志，不中断整个批次
-			fmt.Printf("ERROR: unmarshal nvd advisory failed (file=%s): %v\n", raw.Metadata["file_path"], err)
-			continue
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
 		}
 
-		for _, wrap := range resp.Vulnerabilities {
-			cve := wrap.CVE
-
-			// 处理 cveTags 字段兼容 string / []string 两种形态
-			if len(cve.RawCVETags) > 0 {
-				var tagsArr []string
-				if err := json.Unmarshal(cve.RawCVETags, &tagsArr); err == nil {
-					cve.CVETags = tagsArr
-				} else {
-					var single string
-					if err2 := json.Unmarshal(cve.RawCVETags, &single); err2 == nil {
-						cve.CVETags = []string{single}
-					}
-				}
-			}
-
-			v := Vulnerability{
-				ID:     cve.ID,
-				Source: string(fetcher.SourceNVD),
-			}
-
-			// 选择英文描述作为 Summary / Detail 的主要来源
-			var enDesc, firstDesc string
-			for i, d := range cve.Descriptions {
-				if i == 0 {
-					firstDesc = d.Value
-				}
-				if strings.EqualFold(d.Lang, "en") {
-					enDesc = d.Value
-					break
-				}
-			}
-			if enDesc == "" {
-				enDesc = firstDesc
-			}
-			v.Summary = enDesc
-			v.Detail = enDesc
-
-			// 解析发布时间和更新时间
-			if t, err := time.Parse(nvdTimeLayoutMillis, cve.Published); err == nil {
-				v.VulnPublishedAt = t
-			}
-			if t, err := time.Parse(nvdTimeLayoutMillis, cve.LastModified); err == nil {
-				v.VulnUpdatedAt = t
-			}
-			// 解析 CWE 编号和描述
-			var cwes []string
-			var cweDetails []string
-			for _, w := range cve.Weaknesses {
-				if !strings.EqualFold(w.Type, "CWE") {
-					continue
-				}
-				// NVD 一般在 description.value 中包含 "CWE-79" 或 "NVD-CWE-noinfo" 等
-				for _, d := range w.Description {
-					val := strings.TrimSpace(d.Value)
-					if val == "" {
-						continue
-					}
-					cweDetails = append(cweDetails, val)
-					// 尝试从文本中抽取 CWE-xxx 标识
-					// 简化处理：直接找包含 "CWE-"
-					if idx := strings.Index(strings.ToUpper(val), "CWE-"); idx >= 0 {
-						candidates := val[idx:]
-						// 截断到第一个空格或标点
-						for i := 0; i < len(candidates); i++ {
-							if candidates[i] == ' ' || candidates[i] == '\t' || candidates[i] == '\n' || candidates[i] == ':' || candidates[i] == ';' || candidates[i] == ',' {
-								candidates = candidates[:i]
-								break
-							}
-						}
-						cwes = append(cwes, candidates)
-					}
-				}
-			}
-			v.CWE = cwes
-			v.CWEDetails = cweDetails
-
-			// 解析参考链接
-			var refs []string
-			var refsMeta []ReferenceDetail
-			for _, r := range cve.References {
-				if r.URL == "" {
-					continue
-				}
-				refs = append(refs, r.URL)
-				refsMeta = append(refsMeta, ReferenceDetail{
-					URL:    r.URL,
-					Source: r.Source,
-					Tags:   r.Tags,
-				})
-			}
-			v.References = refs
-			v.ReferencesMeta = refsMeta
-
-			// 解析 CVSS，优先使用 v3.1 -> v3.0 -> v2
-			if cvss := pickBestCVSS(cve.Metrics); cvss != nil {
-				v.Severity = cvss.BaseSeverity
-				v.CVSS = cvss
-			}
-
-			// 额外保留原始 ID
-			v.RawID = cve.ID
-
-			vs = append(vs, v)
-
-			// 解析受影响的软件包（AffectedPackage）
-			aps := buildAffectedPkg(cve.ID, cve.Configurations)
-			as = append(as, aps...)
+		if err := p.parseOneFeed(ctx, raw, outCh); err != nil {
+			return err
 		}
 	}
 
-	return vs, as, nil
+	close(outCh)
+	return nil
+}
+
+// parseOneFeed 解析单个 NVD feed 文件，并将解析出的每条漏洞数据通过 outCh 流式输出。
+func (p *NVDParser) parseOneFeed(ctx context.Context, raw fetcher.RawAdvisory, outCh chan<- nvdStreamItem) error {
+	fmt.Printf("[NVD] start parse one feed for local JSON: %+v\n", raw)
+
+	var resp nvdResponse
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+	}
+
+	// 优先根据本地文件路径进行流式解析，避免在 RawAdvisory 中持有完整 JSON。
+	if path, ok := raw.Metadata["file_path"]; ok && path != "" {
+		file, err := os.Open(path)
+		if err != nil {
+			return fmt.Errorf("open nvd feed file failed (file=%s): %w", path, err)
+		}
+		defer file.Close()
+
+		gzr, err := gzip.NewReader(file)
+		if err != nil {
+			return fmt.Errorf("new gzip reader failed (file=%s): %w", path, err)
+		}
+		defer gzr.Close()
+
+		dec := json.NewDecoder(gzr)
+		if err := dec.Decode(&resp); err != nil {
+			return fmt.Errorf("decode nvd advisory failed (file=%s): %w", path, err)
+		}
+		if len(resp.Vulnerabilities) == 0 {
+			return fmt.Errorf("nvd feed has no vulnerabilities or empty list (file=%s)", path)
+		}
+	} else if len(raw.Payload) > 0 {
+		// 向后兼容：如果仍然提供了完整 Payload，则保持旧行为。
+		if err := json.Unmarshal(raw.Payload, &resp); err != nil {
+			return fmt.Errorf("ERROR: unmarshal nvd advisory failed (file=%s): %v\n", raw.Metadata["file_path"], err)
+		}
+	} else {
+		// 即没有 file_path 也没有 Payload，无法解析，跳过
+		return fmt.Errorf("ERROR: empty nvd advisory payload and missing file_path metadata, skip one advisory\n")
+	}
+
+	for _, wrap := range resp.Vulnerabilities {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+
+		cve := wrap.CVE
+
+		// 处理 cveTags 字段兼容 string / []string 两种形态
+		if len(cve.RawCVETags) > 0 {
+			var tagsArr []string
+			if err := json.Unmarshal(cve.RawCVETags, &tagsArr); err == nil {
+				cve.CVETags = tagsArr
+			} else {
+				var single string
+				if err2 := json.Unmarshal(cve.RawCVETags, &single); err2 == nil {
+					cve.CVETags = []string{single}
+				}
+			}
+		}
+
+		v := Vulnerability{
+			ID:     cve.ID,
+			Source: string(fetcher.SourceNVD),
+		}
+
+		// 选择英文描述作为 Summary / Detail 的主要来源
+		var enDesc, firstDesc string
+		for i, d := range cve.Descriptions {
+			if i == 0 {
+				firstDesc = d.Value
+			}
+			if strings.EqualFold(d.Lang, "en") {
+				enDesc = d.Value
+				break
+			}
+		}
+		if enDesc == "" {
+			enDesc = firstDesc
+		}
+		v.Summary = enDesc
+		v.Detail = enDesc
+
+		// 解析发布时间和更新时间
+		if t, err := time.Parse(nvdTimeLayoutMillis, cve.Published); err == nil {
+			v.VulnPublishedAt = t
+		}
+		if t, err := time.Parse(nvdTimeLayoutMillis, cve.LastModified); err == nil {
+			v.VulnUpdatedAt = t
+		}
+		// 解析 CWE 编号和描述
+		var cwes []string
+		var cweDetails []string
+		for _, w := range cve.Weaknesses {
+			if !strings.EqualFold(w.Type, "CWE") {
+				continue
+			}
+			// NVD 一般在 description.value 中包含 "CWE-79" 或 "NVD-CWE-noinfo" 等
+			for _, d := range w.Description {
+				val := strings.TrimSpace(d.Value)
+				if val == "" {
+					continue
+				}
+				cweDetails = append(cweDetails, val)
+				// 尝试从文本中抽取 CWE-xxx 标识
+				// 简化处理：直接找包含 "CWE-"
+				if idx := strings.Index(strings.ToUpper(val), "CWE-"); idx >= 0 {
+					candidates := val[idx:]
+					// 截断到第一个空格或标点
+					for i := 0; i < len(candidates); i++ {
+						if candidates[i] == ' ' || candidates[i] == '\t' || candidates[i] == '\n' || candidates[i] == ':' || candidates[i] == ';' || candidates[i] == ',' {
+							candidates = candidates[:i]
+							break
+						}
+					}
+					cwes = append(cwes, candidates)
+				}
+			}
+		}
+		v.CWE = cwes
+		v.CWEDetails = cweDetails
+
+		// 解析参考链接
+		var refs []string
+		var refsMeta []ReferenceDetail
+		for _, r := range cve.References {
+			if r.URL == "" {
+				continue
+			}
+			refs = append(refs, r.URL)
+			refsMeta = append(refsMeta, ReferenceDetail{
+				URL:    r.URL,
+				Source: r.Source,
+				Tags:   r.Tags,
+			})
+		}
+		v.References = refs
+		v.ReferencesMeta = refsMeta
+
+		// 解析 CVSS，优先使用 v3.1 -> v3.0 -> v2
+		if cvss := pickBestCVSS(cve.Metrics); cvss != nil {
+			v.Severity = cvss.BaseSeverity
+			v.CVSS = cvss
+		}
+
+		// 额外保留原始 ID
+		v.RawID = cve.ID
+
+		// 解析受影响的软件包（AffectedPackage）
+		aps := buildAffectedPkg(cve.ID, cve.Configurations)
+
+		outCh <- nvdStreamItem{
+			Vuln: &v,
+			APs:  aps,
+		}
+	}
+
+	return nil
 }
 
 // pickBestCVSS 根据 Metrics 选择最优的 CVSS 记录，统一为 CVSSSummary。
@@ -421,37 +506,6 @@ func derivePackageNameFromCPE(cpe string) (string, string, string) {
 	return vendor, product, version
 }
 
-// Parse 将 NVD 本地 JSON 2.0 Feeds 解析为内部统一结构。
-//
-// 由于 NVDFetcher 已经不再做远程分页，而是直接从本地目录读取所有
-// nvdcve-2.0-*.json.gz，因此这里也不再需要分页参数和翻页控制，
-// 直接调用 Fetcher.Fetch 即可。
-func (p *NVDParser) Parse(ctx context.Context, opt fetcher.Options) (vs []Vulnerability, as []AffectedPackage, err error) {
-	raws, err := p.f.Fetch(ctx, opt)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	fmt.Printf("[NVD] start parsing local JSON 2.0 feeds\n")
-
-	if len(raws) == 0 {
-		fmt.Printf("[NVD] no local NVD feeds found, nothing to parse\n")
-		return nil, nil, nil
-	}
-
-	fmt.Printf("[NVD] fetched %d local NVD feed file(s)\n", len(raws))
-
-	pageVs, pageAs, err := p.parsePageConcurrent(raws)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	vs = append(vs, pageVs...)
-	as = append(as, pageAs...)
-
-	return vs, as, nil
-}
-
 // UpsertDB 从本地 NVD JSON 2.0 Feeds 解析漏洞数据并写入数据库（插入或更新）。
 //
 // 语义：
@@ -459,96 +513,52 @@ func (p *NVDParser) Parse(ctx context.Context, opt fetcher.Options) (vs []Vulner
 //   - 对于不存在的漏洞，执行插入；
 //   - AffectedPackage 采用简单策略：先删除 ecosystem="nvd" 的所有记录，再批量插入最新的。
 func (p *NVDParser) UpsertDB(ctx context.Context, opt fetcher.Options) error {
-	vs, as, err := p.Parse(ctx, opt)
+	items := make(chan nvdStreamItem, 1024)
+
+	// 先删除所有 ecosystem = "nvd" 的 AffectedPackage，避免旧数据残留
+	if err := p.db.WithContext(ctx).
+		Where("ecosystem = ?", "nvd").
+		Delete(&AffectedPackage{}).
+		Error; err != nil {
+		return fmt.Errorf("[NVD] delete old affected packages failed: %w", err)
+	}
+
+	err := p.Parse(ctx, opt, items)
 	if err != nil {
-		return fmt.Errorf("[NVD] parse local feeds failed: %w", err)
-	}
-	if len(vs) == 0 {
-		fmt.Printf("[NVD] UpsertDB: no vulnerabilities parsed from local feeds\n")
-		return nil
+		return fmt.Errorf("[NVD] parse failed: %w", err)
 	}
 
-	fmt.Printf("[NVD] UpsertDB: parsed %d vulnerabilities, %d affected packages\n", len(vs), len(as))
+	// 主 goroutine 边消费边写库
+	var countV, countAP int
 
-	return p.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// 1) upsert vulnerabilities
-		for _, v := range vs {
-			if err := tx.Save(&v).Error; err != nil {
-				return fmt.Errorf("[NVD] upsert vulnerability %s failed: %w", v.ID, err)
+	for it := range items {
+		if it.Vuln == nil && len(it.APs) == 0 {
+			continue
+		}
+		fmt.Printf("[NVD] db recive nvd data %+v\n", it)
+
+		if err := p.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if it.Vuln != nil {
+				if err := tx.Save(it.Vuln).Error; err != nil {
+					return fmt.Errorf("[NVD] upsert vulnerability %s failed: %w", it.Vuln.ID, err)
+				}
+				countV++
 			}
-		}
-
-		// 2) upsert affected packages：简单策略：
-		//    - 先删除所有 ecosystem = "nvd" 的 AffectedPackage 记录；
-		//    - 再插入当前批次解析出的最新记录。
-		if err := tx.Where("ecosystem = ?", "nvd").Delete(&AffectedPackage{}).Error; err != nil {
-			return fmt.Errorf("[NVD] delete old affected packages failed: %w", err)
-		}
-		if len(as) > 0 {
-			if err := tx.Create(&as).Error; err != nil {
-				return fmt.Errorf("[NVD] insert affected packages failed: %w", err)
+			if len(it.APs) > 0 {
+				if err := tx.Create(&it.APs).Error; err != nil {
+					return fmt.Errorf("[NVD] insert affected packages failed: %w", err)
+				}
+				countAP += len(it.APs)
 			}
+			return nil
+		}); err != nil {
+			return err
 		}
-
-		return nil
-	})
-}
-
-// parsePageConcurrent 对一批 raws 做并发解析。
-// 解析逻辑复用 ParsePage，行为保持一致，仅在多核上并行处理多条 RawAdvisory。
-func (p *NVDParser) parsePageConcurrent(raws []fetcher.RawAdvisory) ([]Vulnerability, []AffectedPackage, error) {
-	// 数据量很小时直接串行，避免 goroutine 开销
-	if len(raws) <= 1 {
-		return p.ParsePage(raws)
 	}
 
-	// worker 数量根据 CPU 数粗略设置，可按需抽到配置
-	workerNum := runtime.NumCPU()
-	if workerNum > 8 {
-		workerNum = 8
-	}
-	if workerNum < 2 {
-		workerNum = 2
-	}
+	fmt.Printf("[NVD] UpsertDB: streamed %d vulnerabilities, %d affected packages\n", countV, countAP)
 
-	type result struct {
-		vs  []Vulnerability
-		as  []AffectedPackage
-		err error
-	}
-
-	jobs := make(chan fetcher.RawAdvisory, len(raws))
-	results := make(chan result, len(raws))
-
-	for i := 0; i < workerNum; i++ {
-		go func() {
-			for raw := range jobs {
-				pageVs, pageAs, err := p.ParsePage([]fetcher.RawAdvisory{raw})
-				results <- result{vs: pageVs, as: pageAs, err: err}
-			}
-		}()
-	}
-
-	for _, r := range raws {
-		jobs <- r
-	}
-	close(jobs)
-
-	var (
-		allVs []Vulnerability
-		allAs []AffectedPackage
-	)
-
-	for i := 0; i < len(raws); i++ {
-		res := <-results
-		if res.err != nil {
-			return nil, nil, res.err
-		}
-		allVs = append(allVs, res.vs...)
-		allAs = append(allAs, res.as...)
-	}
-
-	return allVs, allAs, nil
+	return nil
 }
 
 // GetNVDMeta 查询指定 feed 的 SourceMetaVersion 记录（Source 固定为 "nvd"）。

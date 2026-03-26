@@ -2,9 +2,7 @@ package fetcher
 
 import (
 	"bufio"
-	"compress/gzip"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -85,12 +83,6 @@ func NewNVDFetcher() *NVDFetcher {
 		// 默认将本地 feed 目录设置为 ./data/nvd/cve，调用方也可以根据需要覆盖。
 		LocalFeedDir: "./data/nvd/cve",
 	}
-}
-
-type nvdResponse struct {
-	TotalResults   int `json:"totalResults"`
-	ResultsPerPage int `json:"resultsPerPage"`
-	StartIndex     int `json:"startIndex"`
 }
 
 // doDownloadWithRetry 对单个 URL 执行带指数退避的 HTTP GET，并将响应体写入 w。
@@ -371,6 +363,11 @@ func (f *NVDFetcher) DownloadFeeds(ctx context.Context, names []string) error {
 
 // fetchFromLocalFeeds 从 LocalFeedDir 目录中读取所有 NVD JSON 2.0 feed
 // 压缩包（*.json.gz），按文件名匹配并依次解压加载为 RawAdvisory。
+//
+// 注意：为了避免一次性读入整个 JSON 导致内存占用过高，这里不再把完整
+// JSON 内容填充到 RawAdvisory.Payload 中，而是仅保留文件路径等元数据。
+//
+// 实际的 JSON 解析工作改由上层 vulndb.NVDParser 在解析阶段以流式方式完成。
 func (f *NVDFetcher) fetchFromLocalFeeds(ctx context.Context) ([]RawAdvisory, error) {
 	if f.LocalFeedDir == "" {
 		return nil, fmt.Errorf("nvd local feed: LocalFeedDir is empty")
@@ -394,33 +391,11 @@ func (f *NVDFetcher) fetchFromLocalFeeds(ctx context.Context) ([]RawAdvisory, er
 		default:
 		}
 
-		file, err := os.Open(p)
-		if err != nil {
-			return nil, fmt.Errorf("nvd local feed: open %s: %w", p, err)
-		}
-
-		gzr, err := gzip.NewReader(file)
-		if err != nil {
-			file.Close()
-			return nil, fmt.Errorf("nvd local feed: new gzip reader %s: %w", p, err)
-		}
-
-		data, err := io.ReadAll(gzr)
-		gzr.Close()
-		file.Close()
-		if err != nil {
-			return nil, fmt.Errorf("nvd local feed: read %s: %w", p, err)
-		}
-
-		// 简单校验 JSON 结构是否为对象，防止文件损坏
-		var tmp map[string]interface{}
-		if err := json.Unmarshal(data, &tmp); err != nil {
-			return nil, fmt.Errorf("nvd local feed: invalid json in %s: %w", p, err)
-		}
-
+		// 这里只负责记录本地文件路径，避免把完整 JSON 读入内存
 		advisories = append(advisories, RawAdvisory{
-			Source:  SourceNVD,
-			Payload: data,
+			Source: SourceNVD,
+			// Payload 留空，上层解析器将基于 file_path 进行流式解压和解析
+			Payload: nil,
 			Metadata: map[string]string{
 				"file_path": p,
 			},
