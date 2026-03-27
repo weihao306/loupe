@@ -4,217 +4,157 @@
 
 ### 目标
 
-实现基于 OCI 镜像 tar 文件的软件包信息格式化输出，镜像基于 alpine。阶段 0 仅关注：从本地单个 OCI tar（alpine rootfs）中解析出 OS 与已安装软件包信息，并以统一结构输出，供后续漏洞扫描阶段复用。
+基于本地单个 Alpine OCI 镜像 tar，解析 OS 与已安装软件包信息，并以统一结构输出（JSON/表格），为后续漏洞扫描复用。
 
-### 范围与不做的事情
+### 范围
 
 **范围内：**
-- 输入：本地文件系统中的单个 OCI 镜像 tar 文件（内容为 alpine rootfs）。
-- 输出：结构化的软件包清单（包含 OS 信息与已安装包信息），支持表格和 JSON 至少一种输出形式。
+- 输入：本地单个 Alpine rootfs OCI 镜像 tar。
+- 输出：包含 OS 与已安装包的软件包清单，至少支持 JSON 和表格输出。
 
-**不在阶段 0 范围内：**
-- 不从远程 registry 拉取镜像，仅处理已存在的 tar 文件。
-- 不集成漏洞数据库与漏洞匹配逻辑。
+**不在范围内：**
+- 不从远程 registry 拉取镜像。
+- 不集成漏洞数据库与匹配逻辑。
 - 不做性能优化和缓存等高级特性。
 
 ### 验收标准
 
-- 命令行可执行：`loupe package -i /path/to/alpine.tar -o json` 能正确运行，无 panic 或明显错误日志。
-- 至少支持 `-o table` 和 `-o json` 两种输出格式，输出结构与字段定义稳定，可供后续阶段直接复用。
-- 对一个典型的 alpine 镜像 tar 能识别出：
+- 命令行：`loupe package -i /path/to/alpine.tar -o json` 能稳定运行，无 panic 或明显错误日志。
+- 对典型 Alpine 镜像能识别：
   - OS 名称、版本等基本信息；
-  - 若干已安装包（包含名称、版本、arch、来源仓库等基础字段）。
-- 对非预期输入（文件不存在、非 tar、tar 中无符合预期的 layer 结构）能给出清晰错误信息。
+  - 若干已安装包（名称、版本、arch、来源仓库等）。
+- 对异常输入（文件不存在、非 tar、layer 结构异常）有清晰错误信息。
 
 ### 技术路径
 
-结合项目结构（见 README）：
+按现有目录分层实现：
 
 - [`cmd/`](cmd/main.go)
-  - 增加 CLI 子命令（例如 `package`），负责参数解析与调用内部 app。
+  - 新增 `package` 子命令，负责参数解析与调用 app 层。
 - [`internal/provider/`](internal/provider/.gitkeep)
-  - 基于 OCI 镜像 tar 的 provider：打开并遍历 tar，识别 manifest/config/layers，暴露统一的 layer 读取接口。
+  - 基于 OCI tar 的 `ImageProvider`：解析 manifest/config/layers，提供 `ListLayers`、`OpenLayer` 等接口。
 - [`internal/extract/`](internal/extract/.gitkeep)
-  - 基于 provider 的 layer 内容实现文件系统视图重建（至少能读取 `etc/os-release`、`lib/apk/db/installed` 等关键文件）。
+  - 在 provider 之上重建文件系统视图，至少支持读取 `etc/os-release`、`lib/apk/db/installed`。
 - [`internal/analyzer/`](internal/analyzer/.gitkeep)
-  - OS analyzer：识别 alpine 及其版本。
-  - Package analyzer（apk）：解析 `lib/apk/db/installed`，得到包清单。
+  - OS analyzer：识别 Alpine 及版本；
+  - apk analyzer：解析 `lib/apk/db/installed` 得到包清单。
 - [`internal/inventory/`](internal/inventory/.gitkeep)
-  - 定义 OS、Package 的统一模型，并提供从 analyzer 结果到统一模型的转换逻辑。
+  - 定义 OS / Package 统一模型；
+  - 提供从 analyzer 结果构建 `Inventory` 的转换逻辑。
 - [`internal/report/`](internal/report/.gitkeep)
-  - 针对 inventory 的 OS 与包清单实现 table / JSON 输出。
+  - 基于 `Inventory` 实现 JSON / 表格输出。
 - [`internal/app/`](internal/app/.gitkeep)
-  - 负责整体编排：从 tar 文件到 inventory，再到 report 输出。
+  - 串联 provider → extract → analyzer → inventory → report。
 
 ### 详细子任务
 
-#### 1. CLI 接口设计与实现
+#### 1. CLI 设计
 
-1.1 子命令与参数
+- 命令：
+  - `loupe package`：构建软件包清单。
+- 参数：
+  - `-i, --input`：必选，OCI tar 路径；
+  - `-o, --output`：可选，`table`/`json`，默认 `table`；
+  - `--os-only`：可选，仅输出 OS 信息。
+- 在 [`cmd/main.go`](cmd/main.go:1) 中集成，解析参数并构造 `app.PackagesRequest`。
 
-- 新增命令：
-  - `loupe package`：针对镜像构建软件包清单。
-- 核心参数：
-  - `-i, --input`：必选，OCI tar 文件路径。
-  - `-o, --output`：可选，输出格式，枚举值 `table`、`json`，默认 `table`。
-  - `--os-only`：可选，仅输出 OS 信息（便于调试）。
+#### 2. provider：OCI tar 读取
 
-1.2 在 [`cmd/main.go`](cmd/main.go) 中集成
-
-- 选择 flag 或 cobra 等方式实现参数解析（后续若需要更多子命令，可在此阶段完成基础 CLI 框架搭建）。
-- 将解析后的参数构造成内部 app 层的请求结构，例如 `app.PackagesRequest`。
-
-#### 2. provider 层：OCI tar 读取
-
-2.1 接口设计
-
-- 在 [`internal/provider/`](internal/provider/.gitkeep) 中定义抽象接口，例如：
+- 在 [`internal/provider`](internal/provider/image.go:1) 定义：
   - `ImageProvider`：`ListLayers`、`OpenLayer` 等；
-  - `LayerReader`：封装对单个 layer tar 的遍历（读取文件内容、遍历路径）。
+  - `LayerReader`：对单个 layer tar 的遍历与文件读取。
+- 实现 tar provider：
+  - 从本地路径打开 tar；
+  - 支持标准 OCI layout（`manifest.json` 或 `oci-layout` + `index.json`）；
+  - 能按顺序访问 rootfs layers。
+- 阶段 0 仅支持：
+  - 单架构、单 manifest 场景；
+  - 能读取 rootfs 关键元信息文件即可。
 
-2.2 tar provider 实现
+#### 3. extract：FS 视图与关键文件
 
-- 支持：
-  - 从本地路径打开 tar 文件；
-  - 解析标准 OCI layout（manifest.json 或 oci-layout + index.json）；
-  - 基于 manifest 获取所有 layer，并能按顺序访问。
-
-2.3 阶段 0 的最小实现
-
-- 仅支持：
-  - 单架构、单 manifest 的常见场景；
-  - 能读取 rootfs 层中的关键元信息文件即可。
-
-#### 3. extract 层：文件系统视图与关键文件访问
-
-3.1 文件访问接口
-
-- 在 [`internal/extract/`](internal/extract/.gitkeep) 中定义：
-  - `FSView` 或类似接口，用于按路径读取最终“合成后”的文件内容。
-
-3.2 基础合成逻辑
-
-- 按 layer 顺序应用：
+- 在 [`internal/extract`](internal/extract/fsview.go:1) 定义：
+  - `FSView` 接口，支持按路径读取“合成后”的文件内容。
+- 按 layer 顺序合成：
   - 普通文件/目录覆盖；
-  - 阶段 0 可先忽略复杂 whiteout，只实现最基础的删除/覆盖逻辑或留 TODO。
+  - whiteout 处理可简化或留 TODO。
+- 提供高层 API：
+  - 读取 OS 识别文件（`/etc/os-release`、`/etc/alpine-release`）；
+  - 读取 apk 包数据库（`/lib/apk/db/installed`）。
 
-3.3 高层 API
+#### 4. analyzer：OS 与软件包
 
-- 封装常用路径读取方法：
-  - 读取 OS 识别所需文件（例如 `/etc/os-release`、`/etc/alpine-release`）；
-  - 读取 apk 软件包数据库（例如 `/lib/apk/db/installed`）。
+- 在 [`internal/analyzer`](internal/analyzer/types.go:1) 中：
+  - 定义 `OSInfo` 等基础结构。
+- OS analyzer（[`internal/analyzer/alpine/os.go`](internal/analyzer/alpine/os.go:1)）：
+  - 解析 `/etc/os-release`、`/etc/alpine-release`，提取 `ID`、`VERSION_ID` 等。
+- apk analyzer（[`internal/analyzer/alpine/package.go`](internal/analyzer/alpine/package.go:1)）：
+  - 解析 `installed` 文件，提取包名、版本、arch、来源仓库等；
+  - 返回包结构列表。
+- 输出对接 inventory 模型。
 
-#### 4. analyzer 层：识别 OS 与软件包
+#### 5. inventory：统一模型与构建
 
-4.1 OS analyzer
-
-- 在 [`internal/analyzer/`](internal/analyzer/.gitkeep) 中：
-  - 定义 `OSInfo` 结构（名称、版本、ID、ID_LIKE 等）；
-  - 实现 alpine 识别逻辑：
-    - 解析 `/etc/os-release`、`/etc/alpine-release`，提取 `ID`、`VERSION_ID` 等。
-
-4.2 apk package analyzer
-
-- 解析 `/lib/apk/db/installed`：
-  - 提取：包名、版本、arch、安装时间（如有）、来源仓库（如有）；
-  - 实现解析器，将文件内容转换为包结构列表。
-
-4.3 与 inventory 对接
-
-- 将 analyzer 输出转换为统一的 `inventory.OS`、`inventory.Package` 模型（见下一节）。
-
-#### 5. inventory 层：统一模型与聚合
-
-5.1 统一模型
-
-- 在 [`internal/inventory/`](internal/inventory/.gitkeep) 中定义：
+- 在 [`internal/inventory`](internal/inventory/types.go:1) 中定义：
   - `OS`：name、version、family、id_like 等；
   - `Package`：name、version、arch、type（apk）、source、layerID（可选）等；
-  - `Inventory`：包含一个 OS 与多个 Package 列表。
+  - `Inventory`：包含一个 OS 与多个 Package。
+- 在 [`internal/inventory/builder.go`](internal/inventory/builder.go:1) 中实现：
+  - `BuildInventory(fsView)`：依赖 OS analyzer 与 apk analyzer 构建 `Inventory`。
 
-5.2 构建接口
+#### 6. report：输出格式
 
-- 提供从 analyzer 输出到 `Inventory` 的构建函数：
-  - `BuildInventory(fsView)`：内部依赖 OS analyzer 和 apk analyzer。
+- 在 [`internal/report/json.go`](internal/report/json.go:1) 中：
+  - `RenderJSON(inventory.Inventory, io.Writer)`：稳定字段命名。
+- 在 [`internal/report/table.go`](internal/report/table.go:1) 中：
+  - `RenderTable(inventory.Inventory, io.Writer)`：
+    - 使用标准库输出简易表格；
+    - 列示例：name、version、arch、type、source。
+- 在 [`internal/report/report.go`](internal/report/report.go:1) 中：
+  - 定义 `Renderer` 接口及 JSON/table 渲染选择逻辑。
 
-#### 6. report 层：输出格式化
+#### 7. app：流程编排
 
-6.1 JSON 输出
-
-- 在 [`internal/report/`](internal/report/.gitkeep) 中提供：
-  - `RenderJSON(inventory.Inventory, io.Writer)`：稳定字段命名，作为后续阶段的对外契约之一。
-
-6.2 表格输出
-
-- 提供 `RenderTable(inventory.Inventory, io.Writer)`：
-  - 使用标准库实现简易表格输出；
-  - 列示例：name、version、arch、type、source。
-
-6.3 CLI 集成
-
-- 在 app 层根据用户指定的输出格式调用不同的 renderer。
-
-#### 7. app 层编排
-
-7.1 应用服务
-
-- 在 [`internal/app/`](internal/app/.gitkeep) 中新增：
-  - `PackagesService`（或类似结构），负责：
-    - 创建 tar provider；
-    - 构建 FS 视图；
-    - 调用 analyzer 构建 inventory；
-    - 调用 report 输出。
-
-7.2 错误处理与日志
-
-- 统一错误信息：
-  - 输入文件不存在或不可读；
-  - tar 格式不符合预期；
+- 在 [`internal/app/package.go`](internal/app/package.go:1) 中新增 `PackagesService`：
+  - 创建 tar provider；
+  - 构建 FS 视图；
+  - 构建 inventory；
+  - 调用 report 输出。
+- 统一错误处理与日志：
+  - 输入文件不存在/不可读；
+  - tar 格式异常；
   - 未识别到支持的 OS；
-  - 未解析到任何包（可视为 warning 而非 hard error）。
+  - 未解析到任何包（记录 warning）。
+- `cmd` 层只做参数解析与调用 app，业务逻辑封装在 internal。
 
-7.3 与 cmd 的边界
+#### 8. 测试与示例
 
-- cmd 层只做参数解析和调用 app；
-- 业务与技术细节封装在 app/internal，便于后续扩展漏洞扫描、更多 provider 等功能。
-
-#### 8. 测试与示例数据
-
-8.1 测试镜像准备
-
-- 准备一个或多个简单的 alpine 镜像，并导出 tar 作为测试数据（可放在 `testdata/` 目录）。
-
-8.2 单元测试
-
-- provider：给定小型 tar，验证能正确列出 layer 与关键文件；
-- analyzer：给定虚构的 `os-release`、`installed` 文件内容，验证解析逻辑；
-- inventory：验证聚合结果结构正确。
-
-8.3 端到端测试
-
-- 针对 `loupe packages -i testdata/alpine.tar -o json` 编写集成测试，校验输出结构和部分字段内容。
+- 在 `testdata/` 准备简单 Alpine 镜像 tar。
+- 单元测试：
+  - provider：给定小型 tar，验证 layer 与关键文件访问；
+  - analyzer：针对虚构 `os-release`、`installed` 内容验证解析；
+  - inventory：验证聚合结果结构。
+- 端到端测试：
+  - `loupe packages -i testdata/alpine.tar -o json`，校验输出结构与关键字段。
 
 ### 阶段内里程碑
 
-为控制复杂度，将阶段 0 拆分为多个小里程碑：
-
-- **M0: 最小端到端通路打通**
+- **M0：最小端到端通路**
   - CLI 能接收 tar 路径；
-  - provider 能读取 tar 并暴露简单文件访问接口（不考虑完整合成）；
+  - provider 能读取 tar 并暴露基本文件访问；
   - analyzer 仅识别 OS 信息；
   - report 只输出 OS 信息（JSON）。
 
-- **M1: 完整包清单输出（apk）**
+- **M1：完整 apk 包清单**
   - extract 能构建基本 FS 视图；
-  - analyzer 能解析 apk 包数据库，得到包列表；
-  - inventory 模型与 JSON 输出打通；
+  - analyzer 能解析 apk 包数据库；
+  - inventory 与 JSON 输出打通；
   - CLI 支持 `-o json` 输出完整包清单。
 
-- **M2: 体验优化与健壮性**
-  - 输出表格格式 `-o table`；
-  - 错误信息与帮助文案整理（例如 `loupe packages -h`）；
-  - 对常见异常情况增加测试用例与友好提示。
-  
+- **M2：体验与健壮性**
+  - 支持 `-o table`；
+  - 完善错误信息与 `loupe packages -h` 帮助文案；
+  - 增加常见异常测试与友好提示。
 
 ---
 
@@ -222,323 +162,363 @@
 
 ### 目标
 
-从网络获取公开漏洞数据，整理并落地到本地 SQLite 数据库，建立与 `inventory` 中 OS / Package 模型兼容的漏洞数据模型，为后续漏洞匹配与筛查阶段提供基础数据源。
+从公开漏洞源（如 NVD/OSV/Alpine 安全公告）拉取数据，清洗归一化后落地本地 SQLite，并提供与 `inventory` 模型兼容的查询接口，为后续漏洞匹配提供基础数据源。
 
-本阶段只聚焦于：
-
-- 从若干漏洞数据源 NVD/OVS/Alpine安全公告 等拉取或同步数据；
-- 进行必要的清洗、归一化与结构化；
-- 存储到本地 SQLite，并提供基础查询接口（按包名、版本、生态、OS 等）。
-
-不负责完成完整的“镜像 → 漏洞列表”的扫描闭环，只搭好“漏洞数据侧”的基础设施。
-
-### 范围与不做的事情
+### 范围
 
 **范围内：**
+- 选择 1–2 个主数据源（如 NVD、OSV、Alpine）；
+- 实现 HTTP 拉取与本地缓存机制（ETag/Last-Modified 或时间戳）；
+- 设计 SQLite schema，覆盖：
+  - 漏洞信息（ID、描述、严重等级、CWE 等）；
+  - 受影响包（包名、版本约束、生态类型，如 apk）；
+  - 受影响 OS/发行版范围；
+- 提供基础读写接口：初始化、迁移、导入/更新、按包名+版本查询。
 
-- 选择 1–2 个主数据源（NVD/OVS）；
-- 实现 HTTP 拉取与本地缓存机制（etag / last-modified 或时间戳）；
-- 设计漏洞数据库 schema（SQLite），包含：
-  - 漏洞基本信息（ID、描述、严重等级、CWE 等）；
-  - 受影响包维度（包名、版本约束、生态类型，如 apk）；
-  - 受影响 OS / 发行版范围；
-- 提供基础的读写接口：
-  - 初始化 / 迁移（schema 创建）；
-  - 数据导入 / 更新；
-  - 基于包名 + 版本的漏洞查询接口（后续 matcher 可直接调用）。
-
-**不在阶段 1 范围内：**
-
-- 不做复杂的版本约束解析与比较（如 semver 的所有边界情况），只支持满足 Alpine / apk 需求的最小集合；
-- 不做镜像扫描入口整合，`loupe packages` 仍只输出包清单，不输出漏洞结果；
-- 不做 UI 或报告层面的漏洞展示，仅提供数据与查询接口；
-- 不设计多种数据库后端，本阶段仅支持单文件 SQLite。
+**不在范围内：**
+- 不实现复杂版本约束解析（仅满足 Alpine/apk 最小需求）；
+- 不整合镜像扫描入口，`loupe packages` 仍只输出包清单；
+- 不做 UI 展示，仅提供数据与查询 API；
+- 不支持多 DB 后端，仅单文件 SQLite。
 
 ### 验收标准
 
-- 在本仓库根目录提供 CLI 子命令，例如：
+- 提供 CLI 子命令：
   - `loupe vulndb init -d /path/to/vuln.db`：初始化 SQLite schema；
-  - `loupe vulndb fetch --source alpine -d /path/to/vuln.db`：从数据源拉取并导入漏洞数据；
-  - `loupe vulndb stats -d /path/to/vuln.db`：输出当前数据库中的漏洞条目数、受影响包条目数等统计信息。
-
-- 能从至少一个 Alpine 相关漏洞源成功拉取数据，导入后：
-
-  - 数据库中存在若干漏洞记录（例如 CVE 级别的若干条目）；
-  - 每条漏洞记录至少包含：漏洞 ID、来源（alpine / nvd 等）、概要描述、严重程度（如 critical/high/medium/low/unknown）、发布时间或引用时间；
-  - 对于 Alpine 包，能记录：包名、版本约束（如 `<= 2.12.3-r0`）、修复版本（如有）、所属仓库或组件（如 `main`/`community`）。
-
-- 提供基础查询 API（Go 层）：
-
-  - 给定：包名、版本、生态（apk）、OS family（alpine）；
-  - 能查询出“可能受影响”的漏洞列表（仅做粗筛，不要求本阶段就完全精准匹配）。
-
-- 对常见错误情况提供清晰错误信息：
-
-  - 网络错误 / 超时；
-  - 数据源格式变化或解析失败；
-  - SQLite 文件不可写 / schema 不兼容。
+  - `loupe vulndb fetch --source alpine -d /path/to/vuln.db`：拉取并导入漏洞数据；
+  - `loupe vulndb stats -d /path/to/vuln.db`：输出漏洞条目与受影响包条目统计。
+- 至少从一个 Alpine 相关数据源成功导入数据，满足：
+  - DB 中有若干 CVE 级别漏洞记录；
+  - 每条包含：漏洞 ID、来源、概要、严重等级、时间信息；
+  - 对 Alpine 包记录：包名、版本约束（如 `<= 2.12.3-r0`）、修复版本（如有）、所属仓库（`main`/`community` 等）。
+- 提供 Go 层查询 API：
+  - 给定包名、版本、生态（apk）、OS family（alpine），能查出“可能受影响”的漏洞列表（粗筛）。
+- 常见错误（网络超时、数据源格式变化、SQLite 文件不可写/schema 不兼容）有清晰错误信息。
 
 ### 技术路径
 
-结合现有项目结构，在以下目录扩展实现：
-
-- [`internal/fetcher/`](internal/fetcher/.gitkeep)
-  - 新增漏洞数据源 fetcher：负责 HTTP 拉取、增量更新控制、原始数据缓存在本地等。
-- [`internal/vulndb/`](internal/vulndb/.gitkeep)
-  - 新增 vulndb 子模块：负责 SQLite schema 定义、迁移、读写操作、查询接口。
+- [`internal/fetcher/`](internal/fetcher/fetcher.go:1)
+  - 定义统一数据源接口与类型：
+    - `SourceID`、`Fetcher`、`RawAdvisory`、`Options` 等；
+  - 实现 Alpine / NVD 等 fetcher，负责 HTTP 拉取、增量控制、本地缓存。
+- [`internal/vulndb/`](internal/vulndb/types.go:1)
+  - 定义归一化模型：
+    - `Vulnerability`、`AffectedPackage`；
+  - 设计 SQLite schema 与迁移逻辑；
+  - 提供插入/更新、查询 API。
 - [`internal/matcher/`](internal/matcher/.gitkeep)
-  - 预先定义 matcher 的接口与部分基础类型（包标识、版本约束表达），用于约束 vulndb 查询输出格式，尽管真正的“匹配”逻辑留到后续阶段。
-- [`internal/app/`](internal/app/.gitkeep)
-  - 新增 `VulnDBService`：编排数据源 fetcher 与 vulndb 写入。
-- [`cmd/`](cmd/)
-  - 新增 `vulndb` CLI 子命令入口，参数解析、调用 `VulnDBService`。
+  - 预先定义包标识、版本约束等基础类型接口，为后续匹配阶段预留契约。
+- [`internal/app/`](internal/app/vulndb.go:1)
+  - 新增 `VulnDBService`：编排 fetcher 与 vulndb 写入、统计。
+- [`cmd/`](cmd/vulndb.go:1)
+  - 新增 `vulndb` CLI 子命令入口与参数解析。
 
 ### 详细子任务
 
-#### 1. 数据源调研与抽象接口
+#### 1. 数据源与抽象接口
 
-1.1 数据源范围
-
-- 目标优先级：
-  - 优先：NVD 或其他综合性 CVE 源（如 OSV），视格式和可用性而定。
-  - 次选：Alpine 官方安全公告或可信镜像源（如 JSON/YAML 格式的漏洞数据库）
-
-1.2 数据源抽象接口（`internal/fetcher`）
-
-- 在 `internal/fetcher` 中定义统一接口，例如：
-
-  - `type SourceID string`，如 `"alpine"`, `"nvd"`, `"osv"`；
+- 梳理数据源优先级：
+  - 优先 NVD/OSV 等综合 CVE 源；
+  - 次选 Alpine 官方安全公告或可信镜像源（JSON/YAML）。
+- 在 [`internal/fetcher`](internal/fetcher/fetcher.go:1) 中定义：
+  - `type SourceID string`（如 `"alpine"`、`"nvd"`、`"osv"`）；
   - `type Fetcher interface { Fetch(ctx context.Context, opt Options) ([]RawAdvisory, error) }`；
   - `type RawAdvisory struct { Source SourceID; Payload []byte; Metadata map[string]string }`；
+  - `Options` 包含 `Since`、`ETag`、`LastModified` 等。
+- 实现 `AlpineFetcher`（[`internal/fetcher/alpine.go`](internal/fetcher/alpine.go:1)）：
+  - 注入基础 URL；
+  - 支持按版本分支拉取（如 `v3.18`），阶段 1 可硬编码少数分支。
 
-- `Options` 中包含：
+#### 2. 归一化模型与解析
 
-  - `Since` 时间（用于增量同步）；
-  - `ETag`, `LastModified` 等缓存相关字段（可选，阶段 1 可以先不实现复杂缓存，只保留接口）。
+- 在 [`internal/vulndb/types.go`](internal/vulndb/types.go:1) 中设计模型：
+  - `Vulnerability`：ID、Source、Summary、Severity、CWE、References、PublishedAt、ModifiedAt；
+  - `AffectedPackage`：VulnID、PackageName、Ecosystem、VersionConstraint、FixedVersion、OSFamily、OSVersion、Repository。
+- 保证：
+  - `Ecosystem` 对齐 `inventory.Package.Type`（如 `apk`）；
+  - `OSFamily` 对齐 `inventory.OS.Family`（如 `alpine`）。
+- 为每类数据源实现解析器（可在 `fetcher` 或 `vulndb` 下）：
+  - 如 `AlpineParser`：`Parse(raw RawAdvisory) ([]Vulnerability, []AffectedPackage, error)`；
+  - 将源格式映射到统一模型。
 
-1.3 Alpine 数据源 Fetcher
+#### 3. SQLite schema 与迁移
 
-- 实现 `AlpineFetcher`：
-  - 配置可注入基础 URL；
-  - 支持拉取指定版本分支的漏洞信息（如 `v3.18` 等），阶段 1 可硬编码 1–2 个版本或统一源。
-
-#### 2. 漏洞数据解析与归一化模型
-
-2.1 归一化模型定义（`internal/vulndb` 或单独 `internal/vulndb/types.go`）
-
-- 设计内部统一模型，例如：
-
-  - `type Vulnerability struct { ID string; Source string; Summary string; Severity string; CWE []string; References []string; PublishedAt *time.Time; ModifiedAt *time.Time }`
-  - `type AffectedPackage struct { VulnID string; PackageName string; Ecosystem string; VersionConstraint string; FixedVersion string; OSFamily string; OSVersion string; Repository string }`
-
-- 其中 `Ecosystem` 对齐 `inventory.Package` 的 `type` 字段（如 `apk`），`OSFamily` 对齐 `inventory.OS.family`（如 `alpine`）。
-
-2.2 数据源解析器
-
-- 在 `internal/fetcher` 或 `internal/vulndb` 下为每种数据源实现解析器，例如：
-
-  - `type AlpineParser struct {}`；
-  - `func (p *AlpineParser) Parse(raw RawAdvisory) ([]Vulnerability, []AffectedPackage, error)`；
-
-- 解析逻辑将源格式转换到统一的 `Vulnerability` + `AffectedPackage` 列表。
-
-#### 3. SQLite schema 设计与实现（`internal/vulndb`）
-
-3.1 Schema 设计
-
-- 基本表：
-
+- 设计表结构（[`internal/vulndb/vulndb.go`](internal/vulndb/vulndb.go:1)）：
   - `vulnerabilities`：
-    - `id TEXT PRIMARY KEY`（例如 CVE-2023-XXXX 或 Alpine 自己的 ID）；
-    - `source TEXT NOT NULL`；
-    - `summary TEXT`；
-    - `severity TEXT`；
-    - `cwe TEXT`（可存 JSON 数组或逗号分隔字符串）；
-    - `references TEXT`（JSON 数组或逗号分隔）；
-    - `published_at DATETIME`；
-    - `modified_at DATETIME`。
-
+    - `id`、`source`、`summary`、`severity`、`cwe`、`references`、`published_at`、`modified_at`；
   - `affected_packages`：
-    - `id INTEGER PRIMARY KEY AUTOINCREMENT`；
-    - `vuln_id TEXT NOT NULL`（外键关联 `vulnerabilities.id`）；
-    - `package_name TEXT NOT NULL`；
-    - `ecosystem TEXT NOT NULL`（如 `apk`）；
-    - `version_constraint TEXT`；
-    - `fixed_version TEXT`；
-    - `os_family TEXT`（如 `alpine`）；
-    - `os_version TEXT`（如 `3.18`）；
-    - `repository TEXT`；
-    - `UNIQUE(vuln_id, package_name, ecosystem, os_family, os_version, repository)` 约束避免重复条目。
+    - `id`、`vuln_id`、`package_name`、`ecosystem`、`version_constraint`、`fixed_version`、`os_family`、`os_version`、`repository`；
+    - `UNIQUE(vuln_id, package_name, ecosystem, os_family, os_version, repository)`。
+- 添加必要索引：
+  - `package_name`、`os_family + os_version` 等。
+- 实现：
+  - `Open(dbPath string) (*DB, error)`；
+  - `(db *DB) Migrate(ctx context.Context) error`；
+  - `schema_version` 表保留升级空间。
 
-- 视情况添加索引：
+#### 4. 导入/更新
 
-  - `CREATE INDEX idx_affected_pkg_name ON affected_packages(package_name);`
-  - `CREATE INDEX idx_affected_pkg_os ON affected_packages(os_family, os_version);`
-
-3.2 迁移与初始化 API
-
-- 在 `internal/vulndb` 中实现：
-
-  - `func Open(dbPath string) (*DB, error)`：打开 SQLite；必要时创建文件；
-  - `func (db *DB) Migrate(ctx context.Context) error`：执行 schema 创建 / 升级；
-  - 保留版本号表（如 `schema_version`），为后续升级提供空间。
-
-#### 4. 数据导入 / 更新逻辑
-
-4.1 写入 API
-
-- 在 `internal/vulndb` 中实现：
-
-  - `func (db *DB) UpsertVulnerabilities(ctx context.Context, vulns []Vulnerability, pkgs []AffectedPackage) error`：
+- 在 [`internal/vulndb`](internal/vulndb/util.go:1) 中实现：
+  - `UpsertVulnerabilities(ctx context.Context, vulns []Vulnerability, pkgs []AffectedPackage) error`：
     - 使用事务；
-    - 先 upsert `vulnerabilities`（可按 `id` + `source`）；
-    - 再 upsert `affected_packages`，利用 `UNIQUE` 约束避免重复。
+    - 先 upsert `vulnerabilities`，再 upsert `affected_packages`（利用 UNIQUE 去重）。
+- 同一漏洞来自不同源的处理：
+  - 可先简单保留多条记录（不同 `source`）；
+  - 或定义 `source` 优先级（如 Alpine > NVD），覆盖部分字段。
 
-4.2 去重与简单冲突处理
+#### 5. 查询接口与 matcher 契约
 
-- 若同一漏洞从不同源出现（如 NVD 与 Alpine），优先策略：
+- 在 [`internal/vulndb/types.go`](internal/vulndb/types.go:107) 中定义：
+  - `PackageKey`：`PackageName`、`PackageVersion`、`OSFamily`、`OSVersion`；
+  - `MatchedVuln`：包含 `Vulnerability` 与 `AffectedPackage`。
+- 查询函数：
+  - `FindVulnsForPackage(ctx context.Context, pkg PackageKey) ([]MatchedVuln, error)`。
+- 版本约束最小实现：
+  - 空约束视为“所有版本受影响”；
+  - 支持 `<=`、`<`、`>=`、`>`、`=` 前缀；
+  - 基于字符串拆分处理 `version + -r` 修订号；
+  - 无法解析时保守返回“可能匹配”。
+- 在 [`internal/matcher`](internal/matcher/.gitkeep:1) 预定义版本比较接口，供 `vulndb` 调用。
 
-  - 阶段 1 可先简单记录多条记录（不同 `source`），在匹配阶段再合并；
-  - 或采用 `source` 优先级（如 Alpine > NVD），以覆盖更新部分字段。
+#### 6. CLI 与 app 编排
 
-#### 5. 查询接口与 matcher 对接
+- 在 [`cmd/vulndb.go`](cmd/vulndb.go:1) 中新增：
+  - `loupe vulndb init`：`-d` 指定 DB，调用 `VulnDBService.Init`；
+  - `loupe vulndb fetch`：`--source`、`-d`、`--since`（可占位），调用 `FetchAndImport`；
+  - `loupe vulndb stats`：`-d`，输出记录数与按 source 统计信息。
+- 在 [`internal/app/vulndb.go`](internal/app/vulndb.go:1) 中实现 `VulnDBService`：
+  - 封装 `Init`、`FetchAndImport`、`Stats`；
+  - 注入 `Fetchers`、Parser、`vulndb.DB`、Logger。
 
-5.1 基础查询接口（`internal/vulndb`）
+#### 7. 错误与日志
 
-- 定义查询函数，例如：
+- 错误分类：
+  - 网络：DNS 失败、超时等 → 提示检查网络/代理；
+  - 数据源格式：JSON/YAML 解析失败 → 日志输出 URL 与错误简要，提示“数据源格式可能更新”；
+  - 数据库：文件不可写、锁冲突、schema 不兼容 → 统一包装为 `vulndb` 错误，在 CLI 层输出友好信息。
+- 日志实践（使用 `internal/logger`）：
+  - fetch：输出“已拉取 X 条记录”；
+  - 导入：输出“新增 N 条、更新 M 条”。
 
-  - `func (db *DB) FindVulnsForPackage(ctx context.Context, pkg PackageKey) ([]MatchedVuln, error)`；
-
-- `PackageKey` 对齐 `inventory` 的 OS / Package 结构，例如：
-
-  - `type PackageKey struct { Name string; Version string; Ecosystem string; OSFamily string; OSVersion string }`；
-
-- `MatchedVuln` 包含：
-
-  - `Vulnerability` 基本信息；
-  - `AffectedPackage` 的版本约束、修复版本等。
-
-5.2 版本约束最小实现
-
-- 对 Alpine / apk 的版本约束，阶段 1 可只实现：
-
-  - 完全相等匹配：`version_constraint` 为空时认为“所有版本受影响”；
-  - 简单比较：支持前缀 `<=`, `<`, `>=`, `>`, `=` 这几种，比较逻辑基于字符串拆分（版本 + `-r` 修订号）；
-  - 对于无法解析的约束，保守返回“可能匹配”（留给后续阶段提升精度）。
-
-- 在 `internal/matcher` 中预定义版本比较的接口和最小实现，使 `vulndb` 查询能调用它进行过滤。
-
-#### 6. CLI 与 app 层编排
-
-6.1 CLI 子命令设计（`cmd`）
-
-- 新增子命令 `loupe vulndb`，子子命令例如：
-
-  - `loupe vulndb init`：
-    - 参数：
-      - `-d, --database`：SQLite 文件路径，默认 `vuln.db`；
-    - 行为：
-      - 调用 `VulnDBService.Init(dbPath)`，内部执行 `Open+Migrate`。
-
-  - `loupe vulndb fetch`：
-    - 参数：
-      - `--source`：`alpine` / `nvd` / 将来可扩展，默认 `alpine`；
-      - `-d, --database`：数据库路径；
-      - `--since`：可选，仅同步某时间之后的更新（阶段 1 可不实现，先占位）。
-    - 行为：
-      - `VulnDBService.FetchAndImport(source, dbPath, opt)`。
-
-  - `loupe vulndb stats`：
-    - 参数：
-      - `-d, --database`：数据库路径；
-    - 行为：
-      - 输出 `vulnerabilities` / `affected_packages` 记录数，按 `source` 统计数目等。
-
-6.2 app 层服务（`internal/app`）
-
-- 新增 `type VulnDBService struct { Fetchers map[SourceID]fetcher.Fetcher; Parser Parser; VDB *vulndb.DB; Logger logger.Logger }`；
-
-- 提供方法：
-
-  - `func (s *VulnDBService) Init(ctx context.Context, dbPath string) error`；
-  - `func (s *VulnDBService) FetchAndImport(ctx context.Context, source SourceID, dbPath string, opt Options) error`；
-  - `func (s *VulnDBService) Stats(ctx context.Context, dbPath string) (Stats, error)`。
-
-- `cmd` 层只负责参数解析与调用 `VulnDBService`。
-
-#### 7. 错误处理与日志
-
-7.1 错误分类
-
-- 网络层错误：
-  - DNS 失败、连接超时等；
-  - 输出针对性提示，建议用户检查网络或代理配置。
-
-- 数据源格式错误：
-  - JSON/YAML 解析失败、字段缺失；
-  - 在日志中输出数据源 URL 与简要错误，终端提示“数据源格式可能更新”。
-
-- 数据库错误：
-  - 文件不可写、锁冲突、schema 不兼容；
-  - 统一包装为 `vulndb` 层错误，并在 CLI 中输出友好信息。
-
-7.2 日志实践
-
-- 使用现有 `internal/logger`：
-  - fetch 过程输出进度（例如“已拉取 X 条漏洞记录”）；
-  - 导入过程输出“新增 N 条、更新 M 条”。
-
-#### 8. 测试与示例数据
-
-8.1 示例数据准备
+#### 8. 测试与示例
 
 - 在 `testdata/vulndb/` 下放置：
-
-  - `alpine-sample.json` 或 YAML：包含少量手工裁剪的 Alpine 漏洞数据；
-  - `schema-fixture.db`（可选）：预构建的 SQLite 文件，用于只读测试。
-
-8.2 单元测试
-
-- fetcher：
-  - 使用本地 `httptest.Server` 模拟数据源，验证 `AlpineFetcher` 的拉取逻辑。
-
-- parser：
-  - 针对示例 JSON/YAML 测试解析结果，是否能得到预期数量的 `Vulnerability` 与 `AffectedPackage`。
-
-- vulndb：
-  - 测试 `Migrate` 创建的 schema 与预期一致；
-  - 测试 `UpsertVulnerabilities` 的插入、更新、去重逻辑；
-  - 测试 `FindVulnsForPackage` 的基本查询与版本约束过滤。
-
-8.3 端到端测试
-
-- 准备一份静态 Alpine 漏洞样本源（由 `httptest.Server` 提供）：
-
-  - `loupe vulndb init -d testdata/vuln-test.db`；
-  - `loupe vulndb fetch --source alpine -d testdata/vuln-test.db`；
-  - 在 Go 测试中打开 `vuln-test.db`，调用 `FindVulnsForPackage`，验证对某个已知包能查到预期漏洞条目。
+  - `alpine-sample.json`（或 YAML）示例数据；
+  - 可选 `schema-fixture.db` 只读测试库。
+- 单测：
+  - fetcher：基于 `httptest.Server` 模拟数据源，验证拉取逻辑；
+  - parser：对示例 JSON/YAML 验证解析结果；
+  - vulndb：验证迁移、Upsert 去重逻辑、`FindVulnsForPackage` 查询与版本过滤。
+- 端到端：
+  - 使用静态 Alpine 样本源：
+    - `loupe vulndb init -d testdata/vuln-test.db`；
+    - `loupe vulndb fetch --source alpine -d testdata/vuln-test.db`；
+    - 在测试中打开 `vuln-test.db`，调用 `FindVulnsForPackage` 验证某包可查到预期漏洞。
 
 ### 阶段内里程碑
 
-为控制复杂度，将阶段 1 拆分为多个小里程碑：
-
-- **M0：最小数据链路打通**
-
-  - 在本地使用静态示例 JSON 文件作为“数据源”；
-  - 实现基础 parser，将示例文件解析为 `Vulnerability` + `AffectedPackage`；
-  - 实现 SQLite schema 与 `UpsertVulnerabilities`；
-  - CLI 支持 `loupe vulndb init` 与 `loupe vulndb fetch --source mock`，能将示例数据导入数据库。
+- **M0：本地样本数据链路**
+  - 使用本地静态 JSON 作为“数据源”；
+  - 实现基础 parser、SQLite schema 与 Upsert；
+  - CLI 支持 `vulndb init` 与 `vulndb fetch --source mock` 完成本地导入。
 
 - **M1：接入真实 Alpine 数据源**
-
-  - 实现 `AlpineFetcher`，支持从真实 HTTP 源拉取数据；
-  - 针对 Alpine 源实现解析器；
-  - 导入真实数据到 SQLite，并验证 `stats` 输出合理条目数量；
-  - 提供 `FindVulnsForPackage` 的基本实现，支持简单版本约束过滤。
+  - 实现 `AlpineFetcher` 与解析器；
+  - 导入真实数据并通过 `stats` 验证条目量；
+  - 实现 `FindVulnsForPackage`，支持简单版本约束过滤。
 
 - **M2：健壮性与查询扩展**
-
   - 增强错误处理与日志；
-  - 为高频查询字段添加索引（包名、OS family, version 等）；
-  - 优化版本比较逻辑，使在 Alpine 场景下有较好准确度；
-  - 完成匹配接口契约（`matcher` 接口）定义，为下一阶段完整“镜像漏洞扫描”打基础。
+  - 为高频查询字段添加索引；
+  - 优化版本比较逻辑，使 Alpine 场景下匹配更准确；
+  - 完成 matcher 接口契约定义，为扫描阶段做准备。
+
+---
+
+## 阶段 3
+
+### 目标
+
+在阶段 0/1 能力基础上，完成针对单个 Alpine 镜像的漏洞扫描闭环：
+
+- 输入：本地 Alpine OCI tar 镜像；
+- 处理：利用阶段 0 产出的 inventory 和阶段 1 的 vulndb 匹配受影响包；
+- 输出：以 JSON/表格打印漏洞列表，支持按严重等级、包名等查看和筛选，形成可用于审计与整改的报告。
+
+### 范围
+
+**范围内：**
+- Alpine OS + apk 包的漏洞匹配；
+- 实现 `matcher` 层，将包与 vulndb 匹配为漏洞列表；
+- 在 CLI 中提供扫描入口（独立 `scan` 命令或 `loupe package --with-vuln`）；
+- 定义统一漏洞报告模型，支持 JSON/表格输出；
+- 支持基础过滤/排序（严重等级、包名、有无修复版本等）。
+
+**不在范围内：**
+- 不支持非 Alpine OS 或其他包管理器（deb/rpm/pip/npm 等）；
+- 不实现策略引擎与风险评分；
+- 不提供 TUI/Web UI，仅 CLI 报告；
+- 不支持批量镜像扫描；
+- 不做复杂性能调优与分布式执行。
+
+### 验收标准
+
+- CLI 支持对单个 Alpine 镜像执行扫描，例如：
+  - `loupe scan -i testdata/alpine.tar -d vuln.db -o json`；
+- 对包含已知漏洞包的 Alpine 镜像：
+  - 正确识别所有已安装包；
+  - 查询 vulndb 返回匹配漏洞记录；
+  - 每条结果至少包含：
+    - 包名、包版本、OS family、OS version；
+    - 漏洞 ID、来源、概要、严重等级；
+    - 版本约束、是否命中受影响区间、修复版本（如有）。
+  - JSON 输出字段稳定，便于机器消费；
+  - 表格输出可读，支持按严重等级分组或排序。
+- 异常行为：
+  - 无漏洞时输出“0 条漏洞”；
+  - DB 路径不存在或 schema 不兼容时报错并退出；
+  - 镜像 OS 非 Alpine 时提示“暂不支持的 OS 家族”。
+
+### 技术路径
+
+- [`internal/matcher/`](internal/matcher/.gitkeep)
+  - 实现 Alpine/apk 匹配引擎：
+    - 输入：`inventory.Inventory` 的 OS 与 Packages；
+    - 依赖：`vulndb.FindVulnsForPackage`；
+    - 输出：`MatchedVuln` 列表及按包/按漏洞聚合视图。
+- [`internal/vulndb/`](internal/vulndb/types.go:107)
+  - 复用 `PackageKey`、`MatchedVuln`；
+  - 如有需要，补充按严重度排序、批量查询等辅助函数。
+- [`internal/report/`](internal/report/report.go:1)
+  - 在 `Renderer` 基础上扩展漏洞报告渲染：
+    - JSON 渲染：输出 inventory + 漏洞列表统一结构；
+    - 表格渲染：以“每行一个漏洞命中”为粒度。
+- [`internal/app/`](internal/app/package.go:1, internal/app/vulndb.go:1)
+  - 新增或扩展 `ScanService`：
+    - 串联 provider → extract → analyzer → inventory → matcher → report；
+    - 管理 vulndb 连接与 matcher 依赖注入。
+- [`cmd/`](cmd/command.go:1, cmd/package.go:1)
+  - 设计 CLI 扫描入口与参数；
+  - 解析 DB 路径、输出格式、过滤选项等，并传递给 app 层。
+
+### 详细子任务
+
+#### 1. CLI 与用户体验
+
+- 入口方案：
+  - 方案 A：新增 `loupe scan`：
+    - `-i, --input`：OCI tar；
+    - `-d, --database`：SQLite 路径；
+    - `-o, --output`：`json`/`table`，默认 `table`；
+    - `--severity`：严重等级过滤（如 `>=HIGH`）；
+    - `--package`：按包名过滤；
+    - `--with-fixed`：仅展示存在修复版本的漏洞；
+    - `--os-only`：仅输出 OS 信息与整体诊断。
+  - 方案 B：在 `loupe package` 中增加：
+    - `--with-vuln`：启用漏洞扫描；
+    - `-d, --database`：DB 路径；
+    - 保证未加 `--with-vuln` 时行为等价阶段 0。
+- 推荐路径：先在 `loupe package` 中实现 `--with-vuln`（复用现有流程），后续视需要再暴露 `scan`。
+- 在 [`cmd/package.go`](cmd/package.go:1) 中：
+  - 新增 `--with-vuln`、`-d/--database` 参数；
+  - 当启用 `--with-vuln` 时校验必须提供 `--database`；
+  - 将参数封装为内部 `ScanOptions`（WithVuln/DatabasePath/SeverityFilter/PackageFilter/WithFixedOnly）。
+
+#### 2. matcher：漏洞匹配引擎
+
+- 在 `internal/matcher` 新增实现文件（如 `matcher.go`、`alpine.go`）：
+  - 定义接口：
+    - `type Service interface { MatchInventory(ctx context.Context, inv *inventory.Inventory) ([]vulndb.MatchedVuln, error) }`；
+    - `type Store interface { FindVulnsForPackage(ctx context.Context, key vulndb.PackageKey) ([]vulndb.MatchedVuln, error) }`。
+  - 基本算法：
+    - 遍历 `Inventory.Packages`；
+    - 将包映射为 `PackageKey`：
+      - `PackageName` ← `Package.Name`；
+      - `PackageVersion` ← `Package.Version`；
+      - `OSFamily` ← `OS.Family`（仅支持 `alpine`）；
+      - `OSVersion` ← `OS.Version`；
+    - 调用 `Store.FindVulnsForPackage` 获取 `MatchedVuln`；
+    - 聚合所有结果并去重同一漏洞 ID+包。
+  - Alpine 特化：
+    - 若 `OS.Family != alpine`，直接返回“不支持的 OS”错误；
+    - apk 版本比较逻辑复用 `vulndb`，在失败时记录日志，并可标记为“unknown”匹配。
+
+#### 3. app：扫描编排
+
+- 在 [`internal/app`](internal/app/package.go:1) 中新增 `scan.go`：
+  - 定义：
+    - `ScanRequest`：InputPath、OutputFormat、WithVuln、DatabasePath、SeverityFilter、PackageFilter、WithFixedOnly；
+    - `ScanResult`：`Inventory` + `[]MatchedVuln`（内部使用）。
+  - 实现 `ScanService`：
+    - 复用现有构建 Inventory 的流程（可抽 `buildInventory(ctx, inputPath)` 辅助函数）；
+    - 当 `WithVuln` 为 true：
+      - 打开/初始化 vulndb；
+      - 调用 matcher 获取漏洞列表；
+    - 根据 `-o` 参数选择 report 渲染：仅 inventory 或 inventory+vulns。
+
+#### 4. report：漏洞报告输出
+
+- 在 `internal/report` 下新增 `VulnReport` 视图：
+  - `VulnReport`：包含 OS 与若干 `PackageWithVulns`；
+  - `PackageWithVulns`：`Package` + `[]VulnEntry`；
+  - `VulnEntry`：ID、Source、Summary、Severity、PackageVersion、VersionRange、FixedVersion。
+- 在 [`internal/report/json.go`](internal/report/json.go:1) 中：
+  - 新增 `RenderVulnJSON(report VulnReport, w io.Writer)`。
+- 在 [`internal/report/table.go`](internal/report/table.go:1) 中：
+  - 新增 `RenderVulnTable(report VulnReport, w io.Writer)`：
+    - 每行：`SEVERITY | PACKAGE | INSTALLED | FIXED | VULN_ID | SOURCE | SUMMARY`；
+    - 按严重等级排序：CRITICAL > HIGH > MEDIUM > LOW > UNKNOWN。
+- 在 [`internal/report/report.go`](internal/report/report.go:1) 中：
+  - 增加构造函数 `NewVulnRenderer(format string, report VulnReport) (Renderer, error)`。
+
+#### 5. 端到端流程与 Mermaid
+
+- 数据流串联：
+  - `OCI tar` → `provider` → `extract` → `analyzer` → `inventory` → `matcher` → `vulndb` → `report`。
+
+```mermaid
+flowchart LR
+    A[输入 OCI tar 文件] --> B[provider 解析镜像层]
+    B --> C[extract 合成文件系统视图]
+    C --> D[analyzer 解析 OS 和 apk 包]
+    D --> E[inventory 构建统一清单]
+    E --> F[matcher 针对每个包构造查询键]
+    F --> G[vulndb 按包名和版本查询受影响记录]
+    G --> H[matcher 聚合生成漏洞命中列表]
+    E --> I[report 组合 inventory 和漏洞命中]
+    H --> I
+    I --> J[JSON 或表格形式输出扫描报告]
+```
+
+#### 6. 测试与示例
+
+- 准备：
+  - 含已知漏洞包的 Alpine 镜像 tar；
+  - 对应 `vuln-test.db`，包含这些包的受影响记录与修复版本。
+- 单测：
+  - matcher：构造虚拟 `Inventory` 与内存 `Store`，验证匹配结果、非 Alpine OS 错误、重复去重；
+  - report：针对小型 `VulnReport` 验证 JSON/表格输出结构；
+  - ScanService：使用 stub provider/extract/inventory/matcher/vulndb 验证编排与错误路径。
+- 端到端：
+  - `loupe package -i testdata/alpine.tar --with-vuln -d testdata/vuln-test.db -o json`：校验漏洞条目数量与关键字段；
+  - `loupe package -i testdata/alpine.tar --with-vuln -d testdata/vuln-test.db -o table`：校验表格输出包含预期漏洞 ID 与包名。
+
+### 阶段内里程碑
+
+- **M0：最小扫描闭环（JSON 输出，无过滤）**
+  - matcher 能对 `Inventory` 中每个包调用 `FindVulnsForPackage` 并返回 `MatchedVuln`；
+  - CLI 支持 `--with-vuln` 与 `-d` 参数；
+  - JSON 输出包含 OS、包列表及其漏洞条目；
+  - 无漏洞场景 `vulns` 为空列表，退出码为 0。
+
+- **M1：输出与过滤增强**
+  - 实现 `RenderVulnTable`；
+  - 支持 `--severity`、`--package`、`--with-fixed` 等过滤；
+  - 按严重等级排序输出；
+  - 更新帮助文档与示例用法。
+
+- **M2：健壮性与边界处理**
+  - 针对 DB 不存在/schema 不兼容、非 Alpine 镜像、部分包无任何记录等情况补充测试与错误信息；
+  - 对 matcher 做基础性能与日志优化：
+    - 支持简单缓存或批量查询，减少 DB 往返；
+    - 在日志中输出“扫描包数量”和“命中漏洞数量”等统计。
