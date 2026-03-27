@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"regexp"
 	"sort"
+	"strings"
 )
 
 // AlpineFetcher 从 Alpine Linux 官方漏洞数据库获取原始公告数据。
@@ -30,6 +31,25 @@ type AlpineFetcher struct {
 	Repos []string
 
 	Client *http.Client
+
+	// MetaStore 用于持久化 Alpine secdb JSON 文件的元信息（如 ETag / Last-Modified），
+	// 以便下次运行时做增量判断。由 internal/vulndb 实现，并在构造 AlpineFetcher 时注入。
+	MetaStore AlpineMetaStore
+}
+
+// AlpineMetaRecord 表示单个 Alpine secdb JSON 文件的元信息记录。
+// 由 internal/vulndb 层转换为 SourceMetaVersion 存储到数据库中。
+type AlpineMetaRecord struct {
+	FeedName     string
+	LastModified string
+	ETag         string
+}
+
+// AlpineMetaStore 描述 Alpine secdb 元信息在持久化层的读写接口。
+// 具体实现位于 internal/vulndb，由 NewAlpineMetaStore 适配。
+type AlpineMetaStore interface {
+	GetAlpineMeta(ctx context.Context, feedName string) (*AlpineMetaRecord, error)
+	UpsertAlpineMeta(ctx context.Context, meta *AlpineMetaRecord) error
 }
 
 func NewAlpineFetcher() *AlpineFetcher {
@@ -97,7 +117,8 @@ func parseAlpineVersionsFromIndex(html string) []string {
 //
 //  1. 若 f.Versions 非空，则直接返回调用方提供的版本列表；
 //  2. 若 f.Versions 为空，则请求 secdb index 页面并解析其中的版本目录；
-//  3. 若网络错误或解析失败，返回错误，由调用方决定如何处理。
+//  3. 顺便从 index 页脚提取一次“最后更新时间”字符串，用作整个 secdb 的粗粒度 meta 版本；
+//  4. 若网络错误或解析失败，返回错误，由调用方决定如何处理。
 func (f *AlpineFetcher) fetchAlpineVersions(ctx context.Context, client *http.Client, baseURL string) ([]string, error) {
 	if len(f.Versions) > 0 {
 		return f.Versions, nil
@@ -167,14 +188,27 @@ func (f *AlpineFetcher) Fetch(ctx context.Context, opt Options) ([]RawAdvisory, 
 	for _, version := range versions {
 		for _, repo := range repos {
 			url := fmt.Sprintf("%s%s/%s.json", baseURL, version, repo)
+			feedName := fmt.Sprintf("%s/%s.json", version, repo)
 
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 			if err != nil {
 				return nil, fmt.Errorf("alpine fetch: new request for %s: %w", url, err)
 			}
 
-			// 支持条件请求以利用上游缓存；目前共用一组条件头，
-			// 调用方如需更细粒度缓存，可在 Options/Metadata 扩展。
+			// 若提供了 MetaStore，则尝试从中读取上一次记录的 ETag / Last-Modified，
+			// 作为条件请求头发给 Alpine 上游，实现每个 feed 维度的增量抓取。
+			if f.MetaStore != nil {
+				if rec, err := f.MetaStore.GetAlpineMeta(ctx, feedName); err == nil && rec != nil {
+					if strings.TrimSpace(rec.ETag) != "" {
+						req.Header.Set("If-None-Match", rec.ETag)
+					}
+					if strings.TrimSpace(rec.LastModified) != "" {
+						req.Header.Set("If-Modified-Since", rec.LastModified)
+					}
+				}
+			}
+
+			// 兼容 Options 级别的条件请求头（全局缓存控制），优先级低于 MetaStore
 			if opt.ETag != "" {
 				req.Header.Set("If-None-Match", opt.ETag)
 			}
@@ -207,15 +241,19 @@ func (f *AlpineFetcher) Fetch(ctx context.Context, opt Options) ([]RawAdvisory, 
 					panic(fmt.Errorf("alpine fetch: read body %s: %w", url, err))
 				}
 
+				// 从响应头中提取最新的 ETag / Last-Modified，用于 MetaStore 持久化
+				etag := strings.TrimSpace(resp.Header.Get("ETag"))
+				lastModified := strings.TrimSpace(resp.Header.Get("Last-Modified"))
+
 				metadata := map[string]string{
 					"version": version,
 					"repo":    repo,
 				}
-				if etag := resp.Header.Get("ETag"); etag != "" {
+				if etag != "" {
 					metadata["etag"] = etag
 				}
-				if lm := resp.Header.Get("Last-Modified"); lm != "" {
-					metadata["last_modified"] = lm
+				if lastModified != "" {
+					metadata["last_modified"] = lastModified
 				}
 
 				advisories = append(advisories, RawAdvisory{
@@ -223,6 +261,19 @@ func (f *AlpineFetcher) Fetch(ctx context.Context, opt Options) ([]RawAdvisory, 
 					Payload:  body,
 					Metadata: metadata,
 				})
+
+				// 将本次返回的 meta 信息写入 MetaStore，以便下次增量抓取使用。
+				if f.MetaStore != nil {
+					metaRec := &AlpineMetaRecord{
+						FeedName:     feedName,
+						LastModified: lastModified,
+						ETag:         etag,
+					}
+					if err := f.MetaStore.UpsertAlpineMeta(ctx, metaRec); err != nil {
+						// 为避免影响主流程，这里仅打印错误，不中断全量抓取
+						fmt.Printf("alpine fetch: upsert meta failed for %s: %v\n", feedName, err)
+					}
+				}
 			}()
 		}
 	}

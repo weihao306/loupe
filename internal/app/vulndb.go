@@ -44,6 +44,7 @@ func (v *VulnDBService) Fetch(ctx context.Context, req *VulnDBRequest) error {
 	switch req.DataSource {
 	case string(fetcher.SourceAlpine):
 		alpineFetcher := fetcher.NewAlpineFetcher()
+		alpineFetcher.MetaStore = vulndb.NewAlpineMetaStore(v.db)
 		alpineParser := vulndb.NewAlpineParser(alpineFetcher, v.db)
 		if err := alpineParser.UpsertDB(ctx, opt); err != nil {
 			return fmt.Errorf("fetch alpine secdb and upsert db failed: %w", err)
