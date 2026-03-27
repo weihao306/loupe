@@ -14,9 +14,11 @@ loupe
 *.out
 *.db
 *.db-*
+logs/
 
 # Dependency directories (remove the comment below to include it)
 #vendor/
 
 # ide configure
 .kilocode/
+.roo*

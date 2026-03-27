@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"loupe/internal/logger"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -28,6 +29,11 @@ for later image vulnerability scanning.`,
 const versions = "0.0.2"
 
 func Execute() error {
+	if err := logger.Init(logger.DefaultConfig); err != nil {
+		fmt.Printf("failed to init logger: %v\n", err)
+		return err
+	}
+
 	versionCmd := &cobra.Command{
 		Use:   "version",
 		Short: "Print version information and quit",

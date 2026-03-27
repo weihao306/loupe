@@ -2,13 +2,10 @@ package logger
 
 import (
 	"context"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
-
-	"gopkg.in/natefinch/lumberjack.v2"
 )
 
 // ============================================================
@@ -19,33 +16,14 @@ type Config struct {
 	// 是否开启调试模式（Debug 级别日志）
 	Debug bool
 
-	// 日志文件路径，按级别分文件
-	DebugFile string
-	InfoFile  string
-	WarnFile  string
-	ErrorFile string
-
-	// 单个日志文件最大大小（MB）
-	MaxSizeMB int
-	// 保留旧日志文件的最大数量
-	MaxBackups int
-	// 保留旧日志文件的最大天数
-	MaxAgeDays int
-	// 是否压缩旧日志文件
-	Compress bool
+	// 统一日志文件路径
+	LogFile string
 }
 
 // 默认配置
-var defaultConfig = Config{
-	Debug:      false,
-	DebugFile:  "./logs/debug.log",
-	InfoFile:   "./logs/info.log",
-	WarnFile:   "./logs/warn.log",
-	ErrorFile:  "./logs/error.log",
-	MaxSizeMB:  100,
-	MaxBackups: 10,
-	MaxAgeDays: 7,
-	Compress:   true,
+var DefaultConfig = Config{
+	Debug:   false,
+	LogFile: "./logs/tool.log",
 }
 
 // ============================================================
@@ -117,25 +95,7 @@ func (lh *LeveledHandler) WithGroup(name string) slog.Handler {
 }
 
 // ============================================================
-// 3. 日志轮转 Writer（基于 lumberjack）
-// ============================================================
-
-func newRotateWriter(filename string, cfg Config) (io.Writer, error) {
-	if err := os.MkdirAll(filepath.Dir(filename), 0755); err != nil {
-		return nil, err
-	}
-	return &lumberjack.Logger{
-		Filename:   filename,
-		MaxSize:    cfg.MaxSizeMB,
-		MaxBackups: cfg.MaxBackups,
-		MaxAge:     cfg.MaxAgeDays,
-		LocalTime:  true,
-		Compress:   cfg.Compress,
-	}, nil
-}
-
-// ============================================================
-// 4. 全局 Logger & 初始化
+// 3. 全局 Logger & 初始化（统一日志文件 + 控制台，无日志轮转）
 // ============================================================
 
 var (
@@ -143,29 +103,9 @@ var (
 	leveled       *LeveledHandler
 )
 
-// Init 初始化日志系统（使用默认配置）
+// Init 初始化日志系统
 func Init(cfg Config) error {
-	// 1. 创建各级别日志 Writer
-	debugWriter, err := newRotateWriter(cfg.DebugFile, cfg)
-	if err != nil {
-		return err
-	}
-	infoWriter, err := newRotateWriter(cfg.InfoFile, cfg)
-	if err != nil {
-		return err
-	}
-	warnWriter, err := newRotateWriter(cfg.WarnFile, cfg)
-	if err != nil {
-		return err
-	}
-	errorWriter, err := newRotateWriter(cfg.ErrorFile, cfg)
-	if err != nil {
-		return err
-	}
-
-	// 2. 创建各级别 Handler
 	opts := &slog.HandlerOptions{
-		// 如果 cfg.Debug 为 true，最低级别为 Debug；否则为 Info
 		Level: func() slog.Level {
 			if cfg.Debug {
 				return slog.LevelDebug
@@ -174,22 +114,28 @@ func Init(cfg Config) error {
 		}(),
 	}
 
-	debugHandler := slog.NewJSONHandler(debugWriter, opts)
-	infoHandler := slog.NewJSONHandler(infoWriter, opts)
-	warnHandler := slog.NewJSONHandler(warnWriter, opts)
-	errorHandler := slog.NewJSONHandler(errorWriter, opts)
+	// 确保日志目录存在
+	if err := os.MkdirAll(filepath.Dir(cfg.LogFile), 0o755); err != nil {
+		return err
+	}
 
-	// 3. 控制台 Handler（兜底）
+	// 统一写入一个日志文件
+	logFile, err := os.OpenFile(cfg.LogFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return err
+	}
+
+	// 文件 JSON 日志 + 控制台文本日志
+	fileHandler := slog.NewJSONHandler(logFile, opts)
 	consoleHandler := slog.NewTextHandler(os.Stdout, opts)
 
-	// 4. 创建分级 Handler
+	// 使用 LeveledHandler 作为多路分发器：同时写文件和控制台
 	leveled = NewLeveledHandler(consoleHandler)
-	leveled.RegisterHandler(slog.LevelDebug, debugHandler)
-	leveled.RegisterHandler(slog.LevelInfo, infoHandler)
-	leveled.RegisterHandler(slog.LevelWarn, warnHandler)
-	leveled.RegisterHandler(slog.LevelError, errorHandler)
+	leveled.RegisterHandler(slog.LevelDebug, fileHandler)
+	leveled.RegisterHandler(slog.LevelInfo, fileHandler)
+	leveled.RegisterHandler(slog.LevelWarn, fileHandler)
+	leveled.RegisterHandler(slog.LevelError, fileHandler)
 
-	// 5. 创建全局 Logger
 	defaultLogger = slog.New(leveled)
 	slog.SetDefault(defaultLogger)
 

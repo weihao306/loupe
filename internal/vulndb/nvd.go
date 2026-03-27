@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"loupe/internal/fetcher"
+	"loupe/internal/logger"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -206,7 +207,6 @@ func (p *NVDParser) Parse(ctx context.Context, opt fetcher.Options, outCh chan<-
 		}
 	}
 
-	close(outCh)
 	return nil
 }
 
@@ -252,7 +252,16 @@ func (p *NVDParser) parseOneFeed(ctx context.Context, raw fetcher.RawAdvisory, o
 		return fmt.Errorf("ERROR: empty nvd advisory payload and missing file_path metadata, skip one advisory\n")
 	}
 
+	// 在长时间解析大文件时增加进度日志，避免长时间无输出
+	var processed int
+	var lastLog time.Time
 	for _, wrap := range resp.Vulnerabilities {
+		processed++
+		// 每处理 1000 条或超过 10 秒未输出日志时打印一次进度
+		if processed%1000 == 0 || time.Since(lastLog) > 10*time.Second {
+			fmt.Printf("[NVD] parsing feed %v: processed %d/%d CVEs\n", raw.Metadata["file_path"], processed, len(resp.Vulnerabilities))
+			lastLog = time.Now()
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -514,6 +523,7 @@ func derivePackageNameFromCPE(cpe string) (string, string, string) {
 //   - AffectedPackage 采用简单策略：先删除 ecosystem="nvd" 的所有记录，再批量插入最新的。
 func (p *NVDParser) UpsertDB(ctx context.Context, opt fetcher.Options) error {
 	items := make(chan nvdStreamItem, 1024)
+	parseErrCh := make(chan error, 1)
 
 	// 先删除所有 ecosystem = "nvd" 的 AffectedPackage，避免旧数据残留
 	if err := p.db.WithContext(ctx).
@@ -523,19 +533,32 @@ func (p *NVDParser) UpsertDB(ctx context.Context, opt fetcher.Options) error {
 		return fmt.Errorf("[NVD] delete old affected packages failed: %w", err)
 	}
 
-	err := p.Parse(ctx, opt, items)
-	if err != nil {
-		return fmt.Errorf("[NVD] parse failed: %w", err)
-	}
+	// 并行启动解析协程，通过 items channel 向下游推送数据
+	go func() {
+		defer close(items)
+		if err := p.Parse(ctx, opt, items); err != nil {
+			parseErrCh <- err
+			return
+		}
+		parseErrCh <- nil
+	}()
 
 	// 主 goroutine 边消费边写库
 	var countV, countAP int
+	var lastLog time.Time
 
 	for it := range items {
 		if it.Vuln == nil && len(it.APs) == 0 {
 			continue
 		}
-		fmt.Printf("[NVD] db recive nvd data %+v\n", it)
+
+		// 周期性打印数据库写入进度，避免长时间无输出
+		if time.Since(lastLog) > 10*time.Second {
+			logger.Debug("[NVD] UpsertDB progress: %d vulnerabilities, %d affected packages written so far\n", countV, countAP)
+			lastLog = time.Now()
+		}
+
+		logger.Debug("[NVD] db recive nvd data %+v\n", it)
 
 		if err := p.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			if it.Vuln != nil {
@@ -545,15 +568,27 @@ func (p *NVDParser) UpsertDB(ctx context.Context, opt fetcher.Options) error {
 				countV++
 			}
 			if len(it.APs) > 0 {
-				if err := tx.Create(&it.APs).Error; err != nil {
-					return fmt.Errorf("[NVD] insert affected packages failed: %w", err)
+				// 为避免底层数据库（如 SQLite）单条 SQL 超过变量上限，按批次分片插入
+				const batchSize = 200
+				for start := 0; start < len(it.APs); start += batchSize {
+					end := start + batchSize
+					if end > len(it.APs) {
+						end = len(it.APs)
+					}
+					batch := it.APs[start:end]
+					if err := tx.Create(&batch).Error; err != nil {
+						return fmt.Errorf("[NVD] insert affected packages failed: %w", err)
+					}
+					countAP += len(batch)
 				}
-				countAP += len(it.APs)
 			}
 			return nil
 		}); err != nil {
 			return err
 		}
+	}
+	if err := <-parseErrCh; err != nil {
+		return fmt.Errorf("[NVD] parse failed: %w", err)
 	}
 
 	fmt.Printf("[NVD] UpsertDB: streamed %d vulnerabilities, %d affected packages\n", countV, countAP)

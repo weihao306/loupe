@@ -4,7 +4,6 @@ go 1.21
 
 require (
 	github.com/spf13/cobra v1.10.2
-	gopkg.in/natefinch/lumberjack.v2 v2.2.1
 	gorm.io/driver/sqlite v1.6.0
 	gorm.io/gorm v1.31.1
 )
