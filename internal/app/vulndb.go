@@ -64,13 +64,9 @@ func (v *VulnDBService) Fetch(ctx context.Context, req *VulnDBRequest) error {
 }
 
 func (v *VulnDBService) Stats(ctx context.Context, req *VulnDBRequest) error {
-	if v.db == nil {
-		if err := v.Init(ctx, req); err != nil {
-			return err
-		}
+	db, err := vulndb.Open(req.DBPath, "")
+	if err != nil {
+		return fmt.Errorf("failed vulndb: open db: %w", err)
 	}
-
-	// TODO: 在这里使用 v.db 统计漏洞数量、按严重等级/生态等分布
-
-	return nil
+	return db.Stats(ctx)
 }

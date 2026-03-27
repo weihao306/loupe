@@ -79,3 +79,59 @@ func (db *DB) FindVulnsForPackage(ctx context.Context, pkg PackageKey) ([]Matche
 
 	return results, nil
 }
+
+// Stats 统计数据库中的漏洞数量及分布
+func (db *DB) Stats(ctx context.Context) error {
+	// 统计总漏洞数量
+	var total int64
+	if err := db.orm.WithContext(ctx).Model(&Vulnerability{}).Count(&total).Error; err != nil {
+		return fmt.Errorf("count vulnerabilities: %w", err)
+	}
+
+	// 按严重等级分组统计
+	type severityStat struct {
+		Severity string
+		Count    int64
+	}
+	var severityStats []severityStat
+	if err := db.orm.WithContext(ctx).
+		Model(&Vulnerability{}).
+		Select("severity, COUNT(*) as count").
+		Group("severity").
+		Scan(&severityStats).Error; err != nil {
+		return fmt.Errorf("group by severity: %w", err)
+	}
+
+	// 按生态分组统计（从 affected_packages 表）
+	type ecosystemStat struct {
+		Ecosystem string
+		Count     int64
+	}
+	var ecoStats []ecosystemStat
+	if err := db.orm.WithContext(ctx).
+		Model(&AffectedPackage{}).
+		Select("ecosystem, COUNT(DISTINCT vuln_id) as count").
+		Group("ecosystem").
+		Scan(&ecoStats).Error; err != nil {
+		return fmt.Errorf("group by ecosystem: %w", err)
+	}
+
+	fmt.Printf("[VulnDB Stats]\n")
+	fmt.Printf("  Total vulnerabilities: %d\n", total)
+	fmt.Printf("  By severity:\n")
+	for _, s := range severityStats {
+		if s.Severity == "" {
+			s.Severity = "UNKNOWN"
+		}
+		fmt.Printf("    - %-8s : %d\n", s.Severity, s.Count)
+	}
+	fmt.Printf("  By ecosystem (distinct vuln_id):\n")
+	for _, e := range ecoStats {
+		if e.Ecosystem == "" {
+			e.Ecosystem = "UNKNOWN"
+		}
+		fmt.Printf("    - %-12s : %d\n", e.Ecosystem, e.Count)
+	}
+
+	return nil
+}
