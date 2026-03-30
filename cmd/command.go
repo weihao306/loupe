@@ -12,13 +12,7 @@ var (
 	rootCmd = &cobra.Command{
 		Use:   "loupe",
 		Short: "Static container image analyzer and vulnerability tooling",
-		Long: `Loupe is a static analysis toolkit for container images.
-
-Phase 0 focuses on analyzing a local OCI image tar and 
-producing a structured OS and installed package inventory.
-
-Phase 1 adds tooling to fetch and manage a local vulnerability database used
-for later image vulnerability scanning.`,
+		Long:  `Loupe is a static analysis toolkit for container images.`,
 	}
 	// Global flags shared by subcommands
 	// Phase 0: packages command
@@ -26,7 +20,7 @@ for later image vulnerability scanning.`,
 	reportFormat string // 软件包清单输出格式（json/table）
 )
 
-const versions = "0.0.2"
+const versions = "0.1.0"
 
 func Execute() error {
 	if err := logger.Init(logger.DefaultConfig); err != nil {
@@ -46,6 +40,7 @@ func Execute() error {
 	rootCmd.AddCommand(versionCmd)
 	rootCmd.AddCommand(pkg())
 	rootCmd.AddCommand(vulndb())
+	rootCmd.AddCommand(scanCmd())
 
 	return rootCmd.Execute()
 }
