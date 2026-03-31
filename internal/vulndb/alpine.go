@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"loupe/common"
 	"loupe/internal/fetcher"
 
 	"gorm.io/gorm"
@@ -75,10 +76,10 @@ func (p *AlpineParser) Parse(ctx context.Context, options fetcher.Options) (vs [
 					ap := AffectedPackage{
 						VulnID:            cve,
 						PackageName:       pkg.Pkg.Name,
-						Ecosystem:         "alpine",
+						Ecosystem:         common.OSAlpine,
 						VersionConstraint: "<" + fixedVersion,
 						FixedVersion:      fixedVersion,
-						OSFamily:          "alpine",
+						OSFamily:          common.OSAlpine,
 						OSVersion:         secDB.DistroVersion,
 						Repository:        secDB.RepoName,
 					}
@@ -134,7 +135,7 @@ func (db *DB) UpsertAlpineMeta(ctx context.Context, meta *SourceMetaVersion) err
 	if meta == nil || strings.TrimSpace(meta.FeedName) == "" {
 		return fmt.Errorf("empty Alpine meta feed name")
 	}
-	meta.Source = "alpine"
+	meta.Source = common.OSAlpine
 
 	// 使用 (source, feed_name) 作为唯一键做真正的 UPSERT。
 	if err := db.orm.WithContext(ctx).

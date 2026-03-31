@@ -13,6 +13,43 @@ type DB struct {
 	orm *gorm.DB
 }
 
+// Validate 校验当前 DB 是否包含必须的表结构及漏洞数据
+// 要求：
+//   - 必须存在 vulnerabilities / affected_packages / source_meta_versions 三张表
+//   - 严格要求 vulnerabilities 表中至少有一条记录；若无漏洞数据则返回错误
+func (db *DB) Validate(ctx context.Context) error {
+	// 1) 校验表结构是否存在
+	requiredTables := []string{
+		Vulnerability{}.TableName(),
+		AffectedPackage{}.TableName(),
+		SourceMetaVersion{}.TableName(),
+	}
+
+	for _, tbl := range requiredTables {
+		// 使用 sqlite_master 检查表是否存在
+		var count int64
+		if err := db.orm.WithContext(ctx).
+			Raw("SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name = ?", tbl).
+			Scan(&count).Error; err != nil {
+			return fmt.Errorf("check table %s existence failed: %w", tbl, err)
+		}
+		if count == 0 {
+			return fmt.Errorf("vulndb missing required table: %s", tbl)
+		}
+	}
+
+	// 2) 检查是否有漏洞数据
+	var vulnCount int64
+	if err := db.orm.WithContext(ctx).Model(&Vulnerability{}).Limit(1).Count(&vulnCount).Error; err != nil {
+		return fmt.Errorf("count vulnerabilities failed: %w", err)
+	}
+	if vulnCount == 0 {
+		return fmt.Errorf("vulndb has no vulnerability records")
+	}
+
+	return nil
+}
+
 // Open 打开/新建sqlite
 func Open(dbPath string, options string) (*DB, error) {
 	dsn := fmt.Sprintf("file:%s", dbPath)

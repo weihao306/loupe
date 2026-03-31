@@ -23,25 +23,9 @@ func NewPackagesService() *PackagesService {
 }
 
 func (s *PackagesService) Run(req *PackagesRequest) error {
-	if req.ImageTarFile == "" {
-		return fmt.Errorf("input tar file path is required")
-	}
-
 	img, err := provider.NewTarProvider(req.ImageTarFile)
 	if err != nil {
 		return fmt.Errorf("failed to read image: %w", err)
-	}
-	layers, err := img.Layers()
-	if err != nil {
-		return fmt.Errorf("failed to read image layers: %w", err)
-	}
-
-	if len(layers) == 0 {
-		return fmt.Errorf("no layers found in image")
-	}
-
-	for _, lm := range layers {
-		fmt.Printf("layer %d: %s\n", lm.Index, lm.Digest)
 	}
 
 	fsView, err := extract.NewTarFsView(img)
@@ -56,10 +40,10 @@ func (s *PackagesService) Run(req *PackagesRequest) error {
 	}
 	switch req.ReportFormat {
 	case common.ReportFormatJSON:
-		rw := report.NewJSONReport(osView)
+		rw := report.NewJSONInvReport(osView)
 		rw.Render(os.Stdout)
 	case common.ReportFormatTable:
-		tw := report.NewTableReport(osView)
+		tw := report.NewTableInvReport(osView)
 		tw.Render(os.Stdout)
 	}
 

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"loupe/common"
 	"loupe/internal/analyzer"
 	"loupe/internal/extract"
 	"strings"
@@ -36,7 +37,7 @@ func (a *AlpineAnalyzer) Detect() (*analyzer.OSResult, error) {
 		ID:        osInfo["ID"],
 		VersionID: osInfo["VERSION_ID"],
 		Pretty:    osInfo["PRETTY_NAME"],
-		Family:    "alpine",
+		Family:    common.OSAlpine,
 	}, nil
 }
 

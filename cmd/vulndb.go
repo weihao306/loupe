@@ -61,7 +61,7 @@ This command will prepares data for later image vulnerability scanning.`,
 			return nil
 		},
 	}
-	fetchCmd.Flags().StringVarP(&fetchSource, "source", "s", "alpine", "vulnerability data source identifier (e.g. alpine, nvd, osv, all)")
+	fetchCmd.Flags().StringVarP(&fetchSource, "source", "s", "nvd", "vulnerability data source identifier (e.g. alpine, nvd, osv, all)")
 	fetchCmd.Flags().StringVarP(&dbPath, "database", "d", "vuln.db", "path to SQLite file used to store vulnerability data")
 	fetchCmd.Flags().BoolVar(&vulndbSkipDownload, "skip-download", false, "skip downloading data and only parse existing local data files")
 
