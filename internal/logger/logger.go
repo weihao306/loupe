@@ -23,7 +23,7 @@ type Config struct {
 // 默认配置
 var DefaultConfig = Config{
 	Debug:   false,
-	LogFile: "./logs/tool.log",
+	LogFile: "./logs/loupe.log",
 }
 
 // ============================================================

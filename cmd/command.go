@@ -18,15 +18,28 @@ var (
 	// Phase 0: packages command
 	imageTarFile string // 输入的 OCI 镜像 tar 文件路径（本地文件系统）
 	reportFormat string // 软件包清单输出格式（json/table）
+
+	// 全局 debug 开关（通过 flag 控制）
+	debug bool
 )
 
 const versions = "0.1.0"
 
 func Execute() error {
-	if err := logger.Init(logger.DefaultConfig); err != nil {
-		fmt.Printf("failed to init logger: %v\n", err)
-		return err
+	// 根命令统一处理 logger 初始化（含 --debug 开关）
+	rootCmd.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
+		cfg := logger.DefaultConfig
+		if debug {
+			cfg.Debug = true
+		}
+		if err := logger.Init(cfg); err != nil {
+			return fmt.Errorf("failed to init logger: %w", err)
+		}
+		return nil
 	}
+
+	// 全局 flag：--debug
+	rootCmd.PersistentFlags().BoolVar(&debug, "debug", false, "enable debug logging")
 
 	versionCmd := &cobra.Command{
 		Use:   "version",
