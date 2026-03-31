@@ -3,9 +3,11 @@ package vulndb
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 type DB struct {
@@ -56,7 +58,17 @@ func Open(dbPath string, options string) (*DB, error) {
 		dsn = fmt.Sprintf("%s?%s", dsn, options)
 	}
 
-	orm, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	// 使用自定义 gormLoggerAdapter，将 SQL 日志（尤其是慢查询）
+	// 统一转发到 internal/logger：
+	//   - Error: applog.ErrorCtx
+	//   - 慢查询 >=200ms: applog.WarnCtx
+	//   - 其他 Info: applog.InfoCtx
+	orm, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
+		Logger: newGormLoggerAdapter(
+			logger.Info,          // 至少 Info，才能捕获慢查询
+			200*time.Millisecond, // 慢查询阈值
+		),
+	})
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite error: %w", err)
 	}
