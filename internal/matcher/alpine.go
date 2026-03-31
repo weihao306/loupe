@@ -18,7 +18,7 @@ func NewAlpineMatcher(db *vulndb.DB) *AlpineMatcher {
 }
 
 func (m *AlpineMatcher) MatchInventory(ctx context.Context, inv *inventory.Inventory) (res []vulndb.MatchedVuln, err error) {
-	logger.DebugCtx(ctx, "alpine matcher start", "os_family", inv.OS.Name, "os_version", inv.OS.Version, "pkg_count", len(inv.Packages))
+	logger.InfoCtx(ctx, "alpine matcher start", "os_family", inv.OS.Family, "os_version", inv.OS.Version, "pkg_count", len(inv.Packages))
 
 	for _, pkg := range inv.Packages {
 		logger.DebugCtx(ctx, "matching alpine package", "name", pkg.Name, "version", pkg.Version)
@@ -26,8 +26,8 @@ func (m *AlpineMatcher) MatchInventory(ctx context.Context, inv *inventory.Inven
 		req := &vulndb.PackageKey{
 			PackageName:    pkg.Name,
 			PackageVersion: pkg.Version,
-			OSFamily:       inv.OS.Name,
-			OSVersion:      inv.OS.Version,
+			OSFamily:       inv.OS.Family,
+			OSVersion:      "v" + inv.OS.Version,
 		}
 
 		logger.DebugCtx(ctx, "query affected packages", "package_key", req)
