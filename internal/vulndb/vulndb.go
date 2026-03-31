@@ -2,7 +2,6 @@ package vulndb
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"gorm.io/driver/sqlite"
@@ -73,8 +72,8 @@ func (db *DB) Migrate(ctx context.Context) error {
 	return nil
 }
 
-// FindVulnsForPackage 查找包对应的漏洞
-func (db *DB) FindVulnsForPackage(ctx context.Context, pkg PackageKey) ([]MatchedVuln, error) {
+// FindAffectedPackage 查找包对应的漏洞（仅按名称/OS 过滤，不做版本匹配）
+func (db *DB) FindAffectedPackage(ctx context.Context, pkg PackageKey) ([]AffectedPackage, error) {
 	if pkg.PackageName == "" {
 		return nil, fmt.Errorf("package name is required")
 	}
@@ -92,29 +91,19 @@ func (db *DB) FindVulnsForPackage(ctx context.Context, pkg PackageKey) ([]Matche
 		return nil, fmt.Errorf("query affected packages failed: %w", err)
 	}
 
-	var results []MatchedVuln
-	for _, ap := range affected {
-		match, err := matchVersion(pkg.PackageVersion, ap.VersionConstraint)
-		if err != nil {
-			return nil, fmt.Errorf("match version failed for vuln %s: %w", ap.VulnID, err)
-		}
-		if !match {
-			continue
-		}
+	return affected, nil
+}
 
-		var vuln Vulnerability
-		if err := db.orm.WithContext(ctx).Where("id = ?", ap.VulnID).First(&vuln).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				vuln = Vulnerability{ID: ap.VulnID}
-			} else {
-				return nil, fmt.Errorf("query vulnerability failed (id=%s): %w", ap.VulnID, err)
-			}
-		}
-
-		results = append(results, MatchedVuln{Vulnerability: vuln, AffectedPackage: ap})
+func (db *DB) FindVulnByID(ctx context.Context, vulnID string) (*Vulnerability, error) {
+	if vulnID == "" {
+		return &Vulnerability{}, fmt.Errorf("vuln id is empty")
 	}
-
-	return results, nil
+	var vuln Vulnerability
+	query := db.orm.WithContext(ctx).Where("id = ?", vulnID)
+	if err := query.Find(&vuln).Error; err != nil {
+		return &Vulnerability{}, fmt.Errorf("find vulnerability info failed: %s", err)
+	}
+	return &vuln, nil
 }
 
 // Stats 统计数据库中的漏洞数量及分布

@@ -5,15 +5,16 @@ import (
 	"fmt"
 	"loupe/internal/inventory"
 	"loupe/internal/vulndb"
+	"os"
 )
 
 type AlpineMatcher struct {
-	store *AlpineStore
+	db *vulndb.DB
 }
 
 func NewAlpineMatcher(db *vulndb.DB) *AlpineMatcher {
 	return &AlpineMatcher{
-		store: NewAlpineStore(db),
+		db: db,
 	}
 }
 
@@ -25,24 +26,32 @@ func (m *AlpineMatcher) MatchInventory(ctx context.Context, inv *inventory.Inven
 			OSFamily:       inv.OS.Name,
 			OSVersion:      inv.OS.Version,
 		}
-		matchedVuln, err := m.store.FindVulnsForPackage(ctx, *req)
+
+		affectedPkgs, err := m.db.FindAffectedPackage(ctx, *req)
 		if err != nil {
 			fmt.Print(err.Error())
 			continue
 		}
-		res = append(res, matchedVuln...)
+
+		for _, ap := range affectedPkgs {
+			match, err := matchVersion(pkg.Version, ap.VersionConstraint)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "match version failed for vuln %s: %v\n", ap.VulnID, err)
+				continue
+			}
+			if !match {
+				continue
+			}
+			vuln, err := m.db.FindVulnByID(ctx, ap.VulnID)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "get vuln info failed %s\n", err)
+				continue
+			}
+			res = append(res, vulndb.MatchedVuln{
+				Vulnerability:   *vuln,
+				AffectedPackage: ap,
+			})
+		}
 	}
 	return res, nil
-}
-
-type AlpineStore struct {
-	db *vulndb.DB
-}
-
-func NewAlpineStore(db *vulndb.DB) *AlpineStore {
-	return &AlpineStore{db: db}
-}
-
-func (s *AlpineStore) FindVulnsForPackage(ctx context.Context, key vulndb.PackageKey) (res []vulndb.MatchedVuln, err error) {
-	return s.db.FindVulnsForPackage(ctx, key)
 }

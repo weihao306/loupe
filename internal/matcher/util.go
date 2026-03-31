@@ -1,4 +1,4 @@
-package vulndb
+package matcher
 
 import (
 	"fmt"
