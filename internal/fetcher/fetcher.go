@@ -2,6 +2,8 @@ package fetcher
 
 import (
 	"context"
+	"fmt"
+	"loupe/common"
 	"time"
 )
 
@@ -48,5 +50,16 @@ type RawAdvisory struct {
 // Fetcher 是所有漏洞数据源实现需要满足的最小接口。
 type Fetcher interface {
 	// Fetch 从上游数据源拉取一批原始漏洞公告。
-	Fetch(ctx context.Context, opt Options) ([]RawAdvisory, error)
+	Fetch(ctx context.Context) ([]RawAdvisory, error)
+}
+
+func NewFetcher(vulnSource string, options Options) (Fetcher, error) {
+	switch vulnSource {
+	case common.VulnSourceAlpine:
+		return NewAlpineFetcher(options), nil
+	case common.VulnSourceNVD:
+		return NewNVDFetcher(options), nil
+	default:
+		return nil, fmt.Errorf("unsupport vuln source: %s", vulnSource)
+	}
 }

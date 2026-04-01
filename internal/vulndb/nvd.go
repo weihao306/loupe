@@ -156,11 +156,11 @@ type Reference struct {
 
 // NVDParser 负责将 NVD 的 RawAdvisory 解析为统一的 Vulnerability / AffectedPackage 结构。
 type NVDParser struct {
-	f  *fetcher.NVDFetcher
+	f  fetcher.Fetcher
 	db *gorm.DB
 }
 
-func NewNVDParser(f *fetcher.NVDFetcher, db *DB) *NVDParser {
+func NewNVDParser(f fetcher.Fetcher, db *DB) *NVDParser {
 	return &NVDParser{f: f, db: db.orm}
 }
 
@@ -178,8 +178,8 @@ type nvdStreamItem struct {
 //   - 每解析出一个 Vulnerability 及其 AffectedPackage，就通过 outCh 发送一个 nvdStreamItem；
 //   - 所有 feed 解析结束后关闭 outCh；
 //   - 若中途遇到致命错误，会通过 errCh 返回错误，并由调用方负责处理和取消上下文。
-func (p *NVDParser) Parse(ctx context.Context, opt fetcher.Options, outCh chan<- nvdStreamItem) error {
-	raws, err := p.f.Fetch(ctx, opt)
+func (p *NVDParser) Parse(ctx context.Context, outCh chan<- nvdStreamItem) error {
+	raws, err := p.f.Fetch(ctx)
 	if err != nil {
 		return err
 	}
@@ -536,7 +536,7 @@ func (p *NVDParser) UpsertDB(ctx context.Context, opt fetcher.Options) error {
 	// 并行启动解析协程，通过 items channel 向下游推送数据
 	go func() {
 		defer close(items)
-		if err := p.Parse(ctx, opt, items); err != nil {
+		if err := p.Parse(ctx, items); err != nil {
 			parseErrCh <- err
 			return
 		}
@@ -627,41 +627,4 @@ func (db *DB) UpsertNVDMeta(ctx context.Context, meta *SourceMetaVersion) error 
 		return fmt.Errorf("upsert NVD meta failed (feed=%s): %w", meta.FeedName, err)
 	}
 	return nil
-}
-
-// nvdMetaStoreAdapter 将 DB 的 SourceMetaVersion 封装成 fetcher.NVDMetaStore
-type nvdMetaStoreAdapter struct {
-	db *DB
-}
-
-// NewNVDMetaStore 对外提供一个 fetcher.NVDMetaStore 实现
-func NewNVDMetaStore(db *DB) fetcher.NVDMetaStore {
-	return &nvdMetaStoreAdapter{db: db}
-}
-
-// GetNVDMeta 实现 fetcher.NVDMetaStore 接口，从 DB 读取并转换成 NVDMetaRecord
-func (a *nvdMetaStoreAdapter) GetNVDMeta(ctx context.Context, feedName string) (*fetcher.NVDMetaRecord, error) {
-	meta, err := a.db.GetNVDMeta(ctx, feedName)
-	if err != nil || meta == nil {
-		return nil, err
-	}
-	return &fetcher.NVDMetaRecord{
-		FeedName:         meta.FeedName,
-		LastModifiedDate: meta.LastModified,
-		SHA256:           meta.Checksum,
-	}, nil
-}
-
-// UpsertNVDMeta 实现 fetcher.NVDMetaStore 接口，将 NVDMetaRecord 写入 DB
-func (a *nvdMetaStoreAdapter) UpsertNVDMeta(ctx context.Context, rec *fetcher.NVDMetaRecord) error {
-	if rec == nil {
-		return fmt.Errorf("nil NVD meta record")
-	}
-
-	meta := &SourceMetaVersion{
-		FeedName:     rec.FeedName,
-		LastModified: rec.LastModifiedDate,
-		Checksum:     rec.SHA256,
-	}
-	return a.db.UpsertNVDMeta(ctx, meta)
 }

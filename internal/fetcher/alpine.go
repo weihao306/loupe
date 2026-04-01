@@ -35,6 +35,8 @@ type AlpineFetcher struct {
 	// MetaStore 用于持久化 Alpine secdb JSON 文件的元信息（如 ETag / Last-Modified），
 	// 以便下次运行时做增量判断。由 internal/vulndb 实现，并在构造 AlpineFetcher 时注入。
 	MetaStore AlpineMetaStore
+
+	Options Options
 }
 
 // AlpineMetaRecord 表示单个 Alpine secdb JSON 文件的元信息记录。
@@ -52,9 +54,10 @@ type AlpineMetaStore interface {
 	UpsertAlpineMeta(ctx context.Context, meta *AlpineMetaRecord) error
 }
 
-func NewAlpineFetcher() *AlpineFetcher {
+func NewAlpineFetcher(opts Options) *AlpineFetcher {
 	return &AlpineFetcher{
-		Client: http.DefaultClient,
+		Client:  http.DefaultClient,
+		Options: opts,
 	}
 }
 
@@ -162,7 +165,7 @@ func (f *AlpineFetcher) fetchAlpineVersions(ctx context.Context, client *http.Cl
 }
 
 // Fetch 从 Alpine 漏洞数据库按版本+仓库拉取原始公告 JSON。
-func (f *AlpineFetcher) Fetch(ctx context.Context, opt Options) ([]RawAdvisory, error) {
+func (f *AlpineFetcher) Fetch(ctx context.Context) ([]RawAdvisory, error) {
 	baseURL := f.BaseURL
 	if baseURL == "" {
 		baseURL = "https://secdb.alpinelinux.org/"
@@ -209,11 +212,11 @@ func (f *AlpineFetcher) Fetch(ctx context.Context, opt Options) ([]RawAdvisory, 
 			}
 
 			// 兼容 Options 级别的条件请求头（全局缓存控制），优先级低于 MetaStore
-			if opt.ETag != "" {
-				req.Header.Set("If-None-Match", opt.ETag)
+			if f.Options.ETag != "" {
+				req.Header.Set("If-None-Match", f.Options.ETag)
 			}
-			if opt.LastModified != "" {
-				req.Header.Set("If-Modified-Since", opt.LastModified)
+			if f.Options.LastModified != "" {
+				req.Header.Set("If-Modified-Since", f.Options.LastModified)
 			}
 
 			resp, err := client.Do(req)

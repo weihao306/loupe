@@ -15,11 +15,11 @@ import (
 )
 
 type AlpineParser struct {
-	f  *fetcher.AlpineFetcher
+	f  fetcher.Fetcher
 	db *gorm.DB
 }
 
-func NewAlpineParser(f *fetcher.AlpineFetcher, db *DB) *AlpineParser {
+func NewAlpineParser(f fetcher.Fetcher, db *DB) *AlpineParser {
 	return &AlpineParser{
 		f:  f,
 		db: db.orm,
@@ -50,8 +50,8 @@ type SecDBPkg struct {
 // Parse 将 AlpineFetcher 返回的 RawAdvisory 转换为统一的 Vulnerability / AffectedPackage 结构。
 // Alpine 仅涉及AffectedPackage。与 NVD 不同，Alpine 的 secdb JSON 较小，这里仍然在内存中一次性
 // 解析每个 JSON；若后续出现内存瓶颈，可在 fetcher 层改为按文件路径流式读取，再在此处做流式解析。
-func (p *AlpineParser) Parse(ctx context.Context, options fetcher.Options) (vs []Vulnerability, as []AffectedPackage, err error) {
-	rawAdvisories, err := p.f.Fetch(ctx, options)
+func (p *AlpineParser) Parse(ctx context.Context) (vs []Vulnerability, as []AffectedPackage, err error) {
+	rawAdvisories, err := p.f.Fetch(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -94,7 +94,7 @@ func (p *AlpineParser) Parse(ctx context.Context, options fetcher.Options) (vs [
 
 // UpsertDB 将 fetch 数据写入 vulndb（仅 AffectedPackage，Alpine 暂无 Vulnerability 元数据）
 func (p *AlpineParser) UpsertDB(ctx context.Context, options fetcher.Options) error {
-	_, as, err := p.Parse(ctx, options)
+	_, as, err := p.Parse(ctx)
 	if err != nil {
 		return fmt.Errorf("parse alpine advisories failed: %w", err)
 	}

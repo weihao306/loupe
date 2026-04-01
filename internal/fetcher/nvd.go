@@ -71,10 +71,12 @@ type NVDFetcher struct {
 
 	// MetaStore 用于持久化 NVD feed 的 .meta 信息，以便下次运行时做增量判断。
 	MetaStore NVDMetaStore
+
+	Options Options
 }
 
 // NewNVDFetcher 创建一个 NVDFetcher 实例，默认使用 NVD JSON 2.0 Feeds 模式。
-func NewNVDFetcher() *NVDFetcher {
+func NewNVDFetcher(opts Options) *NVDFetcher {
 	return &NVDFetcher{
 		Client:      http.DefaultClient,
 		FeedBaseURL: "https://nvd.nist.gov/feeds/json/cve/2.0",
@@ -82,6 +84,7 @@ func NewNVDFetcher() *NVDFetcher {
 		BaseDelay:   2 * time.Second,
 		// 默认将本地 feed 目录设置为 ./data/nvd/cve，调用方也可以根据需要覆盖。
 		LocalFeedDir: "./data/nvd/cve",
+		Options:      opts,
 	}
 }
 
@@ -408,10 +411,10 @@ func (f *NVDFetcher) fetchFromLocalFeeds(ctx context.Context) ([]RawAdvisory, er
 // Fetch 保留旧接口签名，但不再从远程 API 分页抓取，而是：
 //  1. 先根据本地 MetaStore / .meta 信息自动增量下载 feeds（DownloadFeeds）
 //  2. 再从本地 feeds 目录读取并返回 RawAdvisory 列表。
-func (f *NVDFetcher) Fetch(ctx context.Context, opts Options) ([]RawAdvisory, error) {
+func (f *NVDFetcher) Fetch(ctx context.Context) ([]RawAdvisory, error) {
 	// 先拉取/更新所有 feeds，names 为空时会自动使用默认 year feeds。
 
-	if !opts.SkipDownloads {
+	if !f.Options.SkipDownloads {
 		if err := f.DownloadFeeds(ctx, nil); err != nil {
 			return nil, err
 		}
