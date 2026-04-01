@@ -16,7 +16,6 @@ type OS struct {
 	Name    string `json:"name"`
 	Version string `json:"version"`
 	ID      string `json:"id"`
-	Family  string `json:"family"`
 	IDLike  string `json:"id_like,omitempty"` // 预留，暂不填
 	Pretty  string `json:"pretty,omitempty"`
 }

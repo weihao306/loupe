@@ -33,7 +33,7 @@ func (t *TableInvReport) Render(w io.Writer) error {
 	printField("Name", t.inv.OS.Name)
 	printField("Version", t.inv.OS.Version)
 	printField("ID", t.inv.OS.ID)
-	printField("Family", t.inv.OS.Family)
+	printField("Family", t.inv.OS.ID)
 	printField("IDLike", t.inv.OS.IDLike)
 	printField("Pretty", t.inv.OS.Pretty)
 	tw.Flush()

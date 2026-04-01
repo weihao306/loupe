@@ -5,7 +5,6 @@ type OSResult struct {
 	ID        string // from ID or fallback "alpine"
 	VersionID string // e.g., "3.19.1"
 	Pretty    string // optional PRETTY_NAME or assembled
-	Family    string // "alpine"
 }
 
 type PackageInfo struct {
@@ -18,12 +17,4 @@ type PackageInfo struct {
 
 type PackageResult struct {
 	Packages []PackageInfo
-}
-
-type OSAnalyzer interface {
-	Detect() (*OSResult, error)
-}
-
-type PackageAnalyzer interface {
-	Analyze() (*PackageResult, error)
 }

@@ -53,7 +53,7 @@ func (s *ScanService) Scan(req *ScanRequest) error {
 	if err != nil {
 		return err
 	}
-	switch inv.OS.Family {
+	switch inv.OS.ID {
 	case common.OSAlpine:
 		alpineMatcher := matcher.NewAlpineMatcher(s.db)
 		vulns, err := alpineMatcher.MatchInventory(ctx, inv)
@@ -62,7 +62,7 @@ func (s *ScanService) Scan(req *ScanRequest) error {
 		}
 		doReport(req, inv, vulns)
 	default:
-		return fmt.Errorf("not support this os: %s", inv.OS.Family)
+		return fmt.Errorf("not support this os: %s", inv.OS.ID)
 	}
 	return nil
 }

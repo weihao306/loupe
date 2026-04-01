@@ -14,7 +14,7 @@ type Reporter interface {
 func BuildVulnReport(inv *inventory.Inventory, vulns []vulndb.MatchedVuln) VulnReport {
 	vr := VulnReport{
 		OS: OSView{
-			Family:  inv.OS.Family,
+			Family:  inv.OS.ID,
 			Name:    inv.OS.Name,
 			Version: inv.OS.Version,
 		},

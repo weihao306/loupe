@@ -1,30 +1,36 @@
-package alpine
+package analyzer
 
 import (
 	"bufio"
 	"fmt"
 	"io"
 	"loupe/common"
-	"loupe/internal/analyzer"
 	"loupe/internal/extract"
 	"strings"
 )
 
-type AlpineAnalyzer struct {
-	FS extract.FSView
+type PackageAnalyzer interface {
+	Analyze() (*PackageResult, error)
 }
 
-func NewAlpineAnalyzer(fs extract.FSView) (*AlpineAnalyzer, error) {
-	return &AlpineAnalyzer{
-		FS: fs,
-	}, nil
-}
-
-func (a *AlpineAnalyzer) Detect() (*analyzer.OSResult, error) {
-	if exist, err := a.FS.Exists("/etc/os-release"); !exist || err != nil {
-		return nil, fmt.Errorf("/etc/os-release is not exist, %w", err)
+func NewAnalyzerFactory(osInfo *OSResult, fs extract.FSView) (PackageAnalyzer, error) {
+	switch osInfo.ID {
+	case common.OSAlpine:
+		analyzer, err := NewAlpineAnalyzer(fs)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create alpine analyzer: %w", err)
+		}
+		return analyzer, nil
+	default:
+		return nil, fmt.Errorf("unsupported os family: %v", osInfo.ID)
 	}
-	or, err := a.FS.Open("/etc/os-release")
+}
+
+func DetectOS(fs extract.FSView) (*OSResult, error) {
+	if exist, err := fs.Exists("/etc/os-release"); !exist || err != nil {
+		return nil, fmt.Errorf("/etc/os-release does not exist, %w", err)
+	}
+	or, err := fs.Open("/etc/os-release")
 	if err != nil {
 		return nil, fmt.Errorf("open /etc/os-release failed: %w", err)
 	}
@@ -32,12 +38,11 @@ func (a *AlpineAnalyzer) Detect() (*analyzer.OSResult, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse os-release failed: %w", err)
 	}
-	return &analyzer.OSResult{
+	return &OSResult{
 		Name:      osInfo["NAME"],
 		ID:        osInfo["ID"],
 		VersionID: osInfo["VERSION_ID"],
 		Pretty:    osInfo["PRETTY_NAME"],
-		Family:    common.OSAlpine,
 	}, nil
 }
 

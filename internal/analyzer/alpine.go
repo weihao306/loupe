@@ -1,33 +1,34 @@
-package alpine
+package analyzer
 
 import (
 	"bufio"
 	"fmt"
-	"loupe/internal/analyzer"
+
+	"loupe/internal/extract"
 	"strings"
 )
 
-type PackageAnalyzer struct {
-	OS AlpineAnalyzer
+type AlpineAnalyzer struct {
+	fs extract.FSView
 }
 
-func NewPackageAnalyzer(a *AlpineAnalyzer) (*PackageAnalyzer, error) {
-	return &PackageAnalyzer{
-		OS: *a,
+func NewAlpineAnalyzer(fs extract.FSView) (*AlpineAnalyzer, error) {
+	return &AlpineAnalyzer{
+		fs: fs,
 	}, nil
 }
 
-func (p *PackageAnalyzer) Analyze() (*analyzer.PackageResult, error) {
-	if exist, err := p.OS.FS.Exists("/lib/apk/db/installed"); !exist || err != nil {
+func (p *AlpineAnalyzer) Analyze() (*PackageResult, error) {
+	if exist, err := p.fs.Exists("/lib/apk/db/installed"); !exist || err != nil {
 		return nil, fmt.Errorf("/lib/apk/db/installed not exist,  %w", err)
 	}
-	or, err := p.OS.FS.Open("/lib/apk/db/installed")
+	or, err := p.fs.Open("/lib/apk/db/installed")
 	if err != nil {
 		return nil, fmt.Errorf("/lib/apk/db/installed open failed, %w", err)
 	}
 	defer or.Close()
-	var packages []analyzer.PackageInfo
-	var currentPkg *analyzer.PackageInfo
+	var packages []PackageInfo
+	var currentPkg *PackageInfo
 	scanner := bufio.NewScanner(or)
 	lineNo := 0
 
@@ -56,7 +57,7 @@ func (p *PackageAnalyzer) Analyze() (*analyzer.PackageResult, error) {
 		value := strings.TrimSpace(line[idx+1:])
 		// 如果当前没有包记录，创建一个新的
 		if currentPkg == nil {
-			currentPkg = &analyzer.PackageInfo{}
+			currentPkg = &PackageInfo{}
 		}
 
 		switch key {
@@ -78,7 +79,7 @@ func (p *PackageAnalyzer) Analyze() (*analyzer.PackageResult, error) {
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("read line error: %v", err)
 	}
-	return &analyzer.PackageResult{
+	return &PackageResult{
 		Packages: packages,
 	}, nil
 }

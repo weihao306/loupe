@@ -2,7 +2,8 @@ package inventory
 
 import (
 	"fmt"
-	"loupe/internal/analyzer/alpine"
+
+	"loupe/internal/analyzer"
 	"loupe/internal/extract"
 )
 
@@ -15,16 +16,15 @@ func NewBuilder(fs extract.FSView) *Builder {
 }
 
 func (b *Builder) Build() (*Inventory, error) {
-	osAnalyzer, err := alpine.NewAlpineAnalyzer(b.fs)
-	if err != nil {
-		return nil, fmt.Errorf("failed to build os analyzer: %w", err)
-	}
-	osResult, err := osAnalyzer.Detect()
+	osResult, err := analyzer.DetectOS(b.fs)
 	if err != nil {
 		return nil, fmt.Errorf("failed to detect os info: %w", err)
 	}
 
-	pkgAnalyzer, _ := alpine.NewPackageAnalyzer(osAnalyzer)
+	pkgAnalyzer, err := analyzer.NewAnalyzerFactory(osResult, b.fs)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create package analyzer: %w", err)
+	}
 	pkgResult, err := pkgAnalyzer.Analyze()
 	if err != nil {
 		// 包解析失败：返回 OS，packages 为空；交由上层决定 warning/错误
@@ -33,7 +33,6 @@ func (b *Builder) Build() (*Inventory, error) {
 				Name:    osResult.Name,
 				Version: osResult.VersionID,
 				ID:      osResult.ID,
-				Family:  osResult.Family,
 				Pretty:  osResult.Pretty,
 			},
 			Packages: nil,
@@ -44,7 +43,6 @@ func (b *Builder) Build() (*Inventory, error) {
 			Name:    osResult.Name,
 			Version: osResult.VersionID,
 			ID:      osResult.ID,
-			Family:  osResult.Family,
 			Pretty:  osResult.Pretty,
 		},
 		Packages: make([]Package, 0, len(pkgResult.Packages)),
