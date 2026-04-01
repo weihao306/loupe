@@ -6,6 +6,10 @@ const (
 )
 
 const (
+	ImageSourceTypeTar = "tar"
+)
+
+const (
 	OSAlpine = "alpine"
 )
 

@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"fmt"
-	"loupe/common"
 	"loupe/internal/extract"
 	"loupe/internal/inventory"
 	"loupe/internal/matcher"
@@ -14,9 +13,10 @@ import (
 )
 
 type ScanRequest struct {
-	DBPath       string
-	ImageTarFile string
-	ReportFormat string
+	DBPath          string
+	ImageTarFile    string
+	ReportFormat    string
+	ImageSourceType string
 }
 
 type ScanService struct {
@@ -40,11 +40,11 @@ func (s *ScanService) Scan(req *ScanRequest) error {
 		}
 		s.db = db
 	}
-	img, err := provider.NewTarProvider(req.ImageTarFile)
+	img, err := provider.NewImageProvider(req.ImageSourceType, provider.Args{TarPath: req.ImageTarFile})
 	if err != nil {
 		return fmt.Errorf("failed to read image: %w", err)
 	}
-	fsView, err := extract.NewTarFsView(img)
+	fsView, err := extract.NewFsView(req.ImageSourceType, extract.Args{ImageProvider: img})
 	if err != nil {
 		return fmt.Errorf("failed to build fs view: %w", err)
 	}
@@ -53,29 +53,21 @@ func (s *ScanService) Scan(req *ScanRequest) error {
 	if err != nil {
 		return err
 	}
-	switch inv.OS.ID {
-	case common.OSAlpine:
-		alpineMatcher := matcher.NewAlpineMatcher(s.db)
-		vulns, err := alpineMatcher.MatchInventory(ctx, inv)
-		if err != nil {
-			return fmt.Errorf("match alpine package vulns failed: %w", err)
-		}
-		doReport(req, inv, vulns)
-	default:
-		return fmt.Errorf("not support this os: %s", inv.OS.ID)
+	matcher, err := matcher.NewMatcher(inv.OS.ID, s.db)
+	if err != nil {
+		return err
 	}
-	return nil
-}
+	vulns, err := matcher.MatchInventory(ctx, inv)
+	if err != nil {
+		return fmt.Errorf("match inventory failed: %w", err)
+	}
+	report, err := report.NewReporter(req.ReportFormat, report.Args{Inv: inv, Vulns: vulns})
+	if err != nil {
+		return err
+	}
+	if err := report.VulnRender(os.Stdout); err != nil {
+		return fmt.Errorf("render vuln report failed: %w", err)
+	}
 
-func doReport(req *ScanRequest, inv *inventory.Inventory, vulns []vulndb.MatchedVuln) {
-	switch req.ReportFormat {
-	case common.ReportFormatJSON:
-		reporter := report.NewJSONVulnReport(inv, vulns)
-		reporter.Render(os.Stdout)
-	case common.ReportFormatTable:
-		reporter := report.NewTableVulnReport(inv, vulns)
-		reporter.Render(os.Stdout)
-	default:
-		fmt.Println("not support output type")
-	}
+	return nil
 }

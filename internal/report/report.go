@@ -1,13 +1,32 @@
 package report
 
 import (
+	"fmt"
 	"io"
+	"loupe/common"
 	"loupe/internal/inventory"
 	"loupe/internal/vulndb"
 )
 
 type Reporter interface {
-	Render(w io.Writer) error
+	InvRender(w io.Writer) error
+	VulnRender(w io.Writer) error
+}
+
+type Args struct {
+	Inv   *inventory.Inventory
+	Vulns []vulndb.MatchedVuln
+}
+
+func NewReporter(oType string, args Args) (Reporter, error) {
+	switch oType {
+	case common.ReportFormatJSON:
+		return NewJSONReport(args), nil
+	case common.ReportFormatTable:
+		return NewTableReport(args), nil
+	default:
+		return nil, fmt.Errorf("unsupported report format: %s", oType)
+	}
 }
 
 // BuildVulnReport 将 inventory 与匹配到的漏洞归一化为 VulnReport 结构，供 JSON / table 等多种渲染器复用。

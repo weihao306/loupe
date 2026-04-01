@@ -1,6 +1,10 @@
 package provider
 
-import "io"
+import (
+	"fmt"
+	"io"
+	"loupe/common"
+)
 
 // LayerMeta 描述单个镜像 layer 元数据，由具体 provider 实现填充。
 type LayerMeta struct {
@@ -13,6 +17,19 @@ type LayerMeta struct {
 type ImageProvider interface {
 	Layers() ([]LayerMeta, error)
 	OpenLayer(LayerMeta) (io.ReadCloser, error)
+}
+
+type Args struct {
+	TarPath string
+}
+
+func NewImageProvider(iType string, args Args) (ImageProvider, error) {
+	switch iType {
+	case common.ImageSourceTypeTar:
+		return NewTarProvider(args)
+	default:
+		return nil, fmt.Errorf("unsupport input type")
+	}
 }
 
 type DockerImageManifest struct {

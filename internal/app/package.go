@@ -2,7 +2,6 @@ package app
 
 import (
 	"fmt"
-	"loupe/common"
 	"loupe/internal/extract"
 	"loupe/internal/inventory"
 	"loupe/internal/provider"
@@ -11,8 +10,9 @@ import (
 )
 
 type PackagesRequest struct {
-	ImageTarFile string
-	ReportFormat string
+	ImageSourceType string
+	ImageTarFile    string
+	ReportFormat    string
 }
 
 type PackagesService struct {
@@ -23,28 +23,27 @@ func NewPackagesService() *PackagesService {
 }
 
 func (s *PackagesService) Run(req *PackagesRequest) error {
-	img, err := provider.NewTarProvider(req.ImageTarFile)
+	img, err := provider.NewImageProvider(req.ImageSourceType, provider.Args{TarPath: req.ImageTarFile})
 	if err != nil {
 		return fmt.Errorf("failed to read image: %w", err)
 	}
 
-	fsView, err := extract.NewTarFsView(img)
+	fsView, err := extract.NewFsView(req.ImageSourceType, extract.Args{ImageProvider: img})
 	if err != nil {
 		return fmt.Errorf("failed to build fs view: %w", err)
 	}
 
-	inv := inventory.NewBuilder(fsView)
-	osView, err := inv.Build()
+	invBuilder := inventory.NewBuilder(fsView)
+	inv, err := invBuilder.Build()
 	if err != nil {
 		return err
 	}
-	switch req.ReportFormat {
-	case common.ReportFormatJSON:
-		rw := report.NewJSONInvReport(osView)
-		rw.Render(os.Stdout)
-	case common.ReportFormatTable:
-		tw := report.NewTableInvReport(osView)
-		tw.Render(os.Stdout)
+	report, err := report.NewReporter(req.ReportFormat, report.Args{Inv: inv})
+	if err != nil {
+		return err
+	}
+	if err := report.InvRender(os.Stdout); err != nil {
+		return fmt.Errorf("render inventory report failed: %w", err)
 	}
 
 	return nil

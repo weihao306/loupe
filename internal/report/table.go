@@ -8,17 +8,19 @@ import (
 	"text/tabwriter"
 )
 
-type TableInvReport struct {
-	inv inventory.Inventory
+type TableReport struct {
+	inv   *inventory.Inventory
+	vulns []vulndb.MatchedVuln
 }
 
-func NewTableInvReport(inv *inventory.Inventory) *TableInvReport {
-	return &TableInvReport{
-		inv: *inv,
+func NewTableReport(args Args) *TableReport {
+	return &TableReport{
+		inv:   args.Inv,
+		vulns: args.Vulns,
 	}
 }
 
-func (t *TableInvReport) Render(w io.Writer) error {
+func (t *TableReport) InvRender(w io.Writer) error {
 	tw := tabwriter.NewWriter(w, 0, 8, 4, ' ', 0)
 
 	fmt.Fprintln(w, ">>> OS Information:")
@@ -59,21 +61,7 @@ func (t *TableInvReport) Render(w io.Writer) error {
 	return nil
 }
 
-// TableVulnReport 基于 VulnReport 的表格漏洞报告
-type TableVulnReport struct {
-	inv   *inventory.Inventory
-	vulns []vulndb.MatchedVuln
-}
-
-// NewTableVulnReport 按 JSONVulnReport 的逻辑先构建 VulnReport，再用于表格渲染
-func NewTableVulnReport(inv *inventory.Inventory, vulns []vulndb.MatchedVuln) *TableVulnReport {
-	return &TableVulnReport{
-		inv:   inv,
-		vulns: vulns,
-	}
-}
-
-func (t *TableVulnReport) Render(w io.Writer) error {
+func (t *TableReport) VulnRender(w io.Writer) error {
 	vr := BuildVulnReport(t.inv, t.vulns)
 	tw := tabwriter.NewWriter(w, 0, 8, 4, ' ', 0)
 

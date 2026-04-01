@@ -21,7 +21,8 @@ type TarImage struct {
 	manifest  any
 }
 
-func NewTarProvider(tarPath string) (*TarImage, error) {
+func NewTarProvider(args Args) (ImageProvider, error) {
+	tarPath := args.TarPath
 	// 解包镜像 tar 至临时目录，供后续重复使用
 	rootDir, err := os.MkdirTemp("", "image-extract-*")
 	if err != nil {

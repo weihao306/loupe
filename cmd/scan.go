@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"loupe/common"
 	"loupe/internal/app"
 	"os"
 
@@ -17,9 +18,10 @@ func scanCmd() *cobra.Command {
 				return fmt.Errorf("input tar file is required, please specify with -i or --input")
 			}
 			req := &app.ScanRequest{
-				ImageTarFile: imageTarFile,
-				DBPath:       dbPath,
-				ReportFormat: reportFormat,
+				ImageTarFile:    imageTarFile,
+				DBPath:          dbPath,
+				ReportFormat:    reportFormat,
+				ImageSourceType: common.ImageSourceTypeTar,
 			}
 			scanService := app.NewScanService()
 			if err := scanService.Scan(req); err != nil {

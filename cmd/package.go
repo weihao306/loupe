@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"loupe/common"
 	"loupe/internal/app"
 	"os"
 
@@ -22,8 +23,9 @@ human‑readable table or as JSON for further processing.`,
 
 			packages := app.NewPackagesService()
 			req := &app.PackagesRequest{
-				ImageTarFile: imageTarFile,
-				ReportFormat: reportFormat,
+				ImageTarFile:    imageTarFile,
+				ReportFormat:    reportFormat,
+				ImageSourceType: common.ImageSourceTypeTar,
 			}
 			if err := packages.Run(req); err != nil {
 				fmt.Fprintf(os.Stderr, "packages command failed: %v\n", err)

@@ -1,7 +1,10 @@
 package extract
 
 import (
+	"fmt"
 	"io"
+	"loupe/common"
+	"loupe/internal/provider"
 )
 
 // FileMode 表示文件类型（简化版）。
@@ -42,4 +45,17 @@ type fileEntry struct {
 	LayerIdx   int    // 对应 provider.LayerMeta.Index
 	TarPath    string // 在对应 layer tar 中的路径（hdr.Name 原值）
 	LinkTarget string // 当 ModeSymlink 时，记录符号链接目标
+}
+
+type Args struct {
+	ImageProvider provider.ImageProvider
+}
+
+func NewFsView(iType string, args Args) (FSView, error) {
+	switch iType {
+	case common.ImageSourceTypeTar:
+		return NewTarFsView(args.ImageProvider)
+	default:
+		return nil, fmt.Errorf("unsupport image source type")
+	}
 }
