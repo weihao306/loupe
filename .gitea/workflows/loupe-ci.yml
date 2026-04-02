@@ -33,10 +33,25 @@ jobs:
           go vet ./...
           go test ./...
           # 假设 main.go 输出二进制名为 loupe
-          GOOS=linux GOARCH=amd64 go build -o dist/loupe-linux-amd64 
-          GOOS=linux GOARCH=arm64 go build -o dist/loupe-linux-arm64 
+          GOOS=linux GOARCH=amd64 go build -o dist/loupe-linux-amd64
+          GOOS=linux GOARCH=arm64 go build -o dist/loupe-linux-arm64
 
-      - name: Upload Gitea Packages
+      - name: Install tea CLI
+        env:
+          GITEA_BASE_URL: "${{ vars.BASE_URL }}"
+        run: |
+          set -e
+          echo "::group::Download tea CLI"
+          curl -fsSL "${GITEA_BASE_URL}/api/packages/gitea/tea/latest" -o /usr/local/bin/tea || {
+            echo "下载 tea 失败，请检查 GITEA_BASE_URL 是否正确" >&2
+            exit 1
+          }
+          chmod +x /usr/local/bin/tea
+          echo "tea version:"
+          tea --version || true
+          echo "::endgroup::"
+
+      - name: Upload Gitea Packages via tea
         env:
           GITEA_BASE_URL: "${{ vars.BASE_URL }}"
           GITEA_OWNER: "${{ vars.OWNER }}"
@@ -45,20 +60,34 @@ jobs:
         run: |
           set -e
 
+          echo "::group::Login to Gitea via tea"
+          tea login add \
+            --name ci \
+            --url "${GITEA_BASE_URL}" \
+            --token "${GITEA_TOKEN}" \
+            --default
+          echo "::endgroup::"
+
           # 选择版本号：优先 tag, 其次提交哈希
           VERSION="${GITEA_TAG:-${GITEA_COMMIT:-dev}}"
+          echo "Using package version: ${VERSION}"
 
-          # 通用上传函数
-          upload_generic() {
+          echo "::group::Upload packages via tea api"
+          upload_with_tea() {
             local file="$1"
             local filename
             filename=$(basename "$file")
+            echo "Uploading ${filename} ..."
 
-            curl -fSL \
-              -H "Authorization: token ${GITEA_TOKEN}" \
-              -T "$file" \
-              "${GITEA_BASE_URL}/api/packages/${GITEA_OWNER}/generic/${GITEA_REPO}/${VERSION}/${filename}"
+            tea api -X PUT \
+              "/api/packages/${GITEA_OWNER}/generic/${GITEA_REPO}/${VERSION}/${filename}" \
+              -H "Content-Type: application/octet-stream" \
+              -F "data=@${file}" || {
+                echo "上传 ${filename} 失败" >&2
+                exit 1
+              }
           }
 
-          upload_generic dist/loupe-linux-amd64
-          upload_generic dist/loupe-linux-arm64
+          upload_with_tea dist/loupe-linux-amd64
+          upload_with_tea dist/loupe-linux-arm64
+          echo "::endgroup::"
