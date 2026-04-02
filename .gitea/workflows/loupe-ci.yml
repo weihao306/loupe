@@ -1,0 +1,64 @@
+name: loupe-ci
+
+on:
+  push:
+    branches:
+      - "*"
+  pull_request:
+    branches:
+      - "*"
+
+jobs:
+  loupe:
+    runs-on: [ubuntu-x86_64]
+
+    steps:
+      - name: Check out repository code
+        uses: actions/checkout@v4
+
+      - name: Install Go toolchain and deps
+        run: |
+          set -e
+          apt-get update
+          apt-get install -y wget git ca-certificates build-essential golang-go curl
+
+      - name: Show Go version
+        run: |
+          go version
+
+      - name: Build and Test
+        run: |
+          set -e
+          mkdir dist
+          go vet ./...
+          go test ./...
+          # 假设 main.go 输出二进制名为 loupe
+          GOOS=linux GOARCH=amd64 go build -o dist/loupe-linux-amd64 
+          GOOS=linux GOARCH=arm64 go build -o dist/loupe-linux-arm64 
+
+      - name: Upload Gitea Packages
+        env:
+          GITEA_BASE_URL: "${{ vars.BASE_URL }}"
+          GITEA_OWNER: "${{ vars.OWNER }}"
+          GITEA_REPO: "loupe"
+          GITEA_TOKEN: "${{ secrets.PKG_TOKEN }}"
+        run: |
+          set -e
+
+          # 选择版本号：优先 tag, 其次提交哈希
+          VERSION="${GITEA_TAG:-${GITEA_COMMIT:-dev}}"
+
+          # 通用上传函数
+          upload_generic() {
+            local file="$1"
+            local filename
+            filename=$(basename "$file")
+
+            curl -fSL \
+              -H "Authorization: token ${GITEA_TOKEN}" \
+              -T "$file" \
+              "${GITEA_BASE_URL}/api/packages/${GITEA_OWNER}/generic/${GITEA_REPO}/${VERSION}/${filename}"
+          }
+
+          upload_generic dist/loupe-linux-amd64
+          upload_generic dist/loupe-linux-arm64
