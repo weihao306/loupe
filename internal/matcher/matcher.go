@@ -1,0 +1,22 @@
+package matcher
+
+import (
+	"context"
+	"fmt"
+	"loupe/common"
+	"loupe/internal/inventory"
+	"loupe/internal/vulndb"
+)
+
+type Matcher interface {
+	MatchInventory(ctx context.Context, inv *inventory.Inventory) ([]vulndb.MatchedVuln, error)
+}
+
+func NewMatcher(osType string, db *vulndb.DB) (Matcher, error) {
+	switch osType {
+	case common.OSAlpine:
+		return NewAlpineMatcher(db), nil
+	default:
+		return nil, fmt.Errorf("unsupported os type: %s", osType)
+	}
+}
