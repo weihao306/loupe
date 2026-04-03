@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"loupe/internal/fetcher"
+	"loupe/internal/fetcher/parser"
 	"loupe/internal/vulndb"
 )
 
@@ -41,31 +42,20 @@ func (v *VulnDBService) Fetch(ctx context.Context, req *VulnDBRequest) error {
 
 	opts := fetcher.Options{SkipDownloads: req.SkipDownloads}
 
-	// switch req.DataSource {
-	// case string(fetcher.SourceAlpine):
-	// 	alpineFetcher := fetcher.NewAlpineFetcher()
-	// 	alpineFetcher.MetaStore = vulndb.NewAlpineMetaStore(v.db)
-	// 	alpineParser := vulndb.NewAlpineParser(alpineFetcher, v.db)
-	// 	if err := alpineParser.UpsertDB(ctx, opt); err != nil {
-	// 		return fmt.Errorf("fetch alpine secdb and upsert db failed: %w", err)
-	// 	}
-	// 	return nil
-	// case string(fetcher.SourceNVD):
-	// 	nvdFetcher := fetcher.NewNVDFetcher()
-	// 	nvdFetcher.MetaStore = vulndb.NewNVDMetaStore(v.db)
-	// 	nvdParser := vulndb.NewNVDParser(nvdFetcher, v.db)
-	// 	if err := nvdParser.UpsertDB(ctx, opt); err != nil {
-	// 		return fmt.Errorf("fetch nvd advisories and upsert db failed: %w", err)
-	// 	}
-	// 	return nil
-	// default:
-	// 	return fmt.Errorf("unsupported vuln db data source: %s", req.DataSource)
-	// }
-	f, err := fetcher.NewFetcher(req.DataSource, opts)
+	f, err := fetcher.NewFetcher(req.DataSource, opts, v.db)
 	if err != nil {
-		return err
+		return fmt.Errorf("new fetcher for %s failed: %w", req.DataSource, err)
 	}
-	_ = f
+
+	p, err := parser.NewParser(req.DataSource, f, v.db)
+	if err != nil {
+		return fmt.Errorf("new parser for %s failed: %w", req.DataSource, err)
+	}
+
+	if err := p.UpsertDB(ctx); err != nil {
+		return fmt.Errorf("upsert vulndb for %s failed: %w", req.DataSource, err)
+	}
+
 	return nil
 }
 

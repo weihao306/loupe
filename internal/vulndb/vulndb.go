@@ -2,16 +2,23 @@ package vulndb
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
 )
 
 type DB struct {
 	orm *gorm.DB
+}
+
+func (db *DB) GetOrm() *gorm.DB {
+	return db.orm
 }
 
 // Validate 校验当前 DB 是否包含必须的表结构及漏洞数据
@@ -171,5 +178,41 @@ func (db *DB) Stats(ctx context.Context) error {
 		fmt.Printf("    - %-12s : %d\n", e.Ecosystem, e.Count)
 	}
 
+	return nil
+}
+
+// GetSourceMeta 查询指定 feed 的 SourceMetaVersion 记录。
+func (db *DB) GetSourceMeta(ctx context.Context, vulnSource string, feedName string) (*SourceMetaVersion, error) {
+	var meta SourceMetaVersion
+	if err := db.orm.WithContext(ctx).
+		Where("source = ? AND feed_name = ?", vulnSource, feedName).
+		First(&meta).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("get source meta failed (feed=%s): %w", feedName, err)
+	}
+	return &meta, nil
+}
+
+// UpsertSourceMeta 插入或更新指定 feed 的 SourceMetaVersion 记录。
+func (db *DB) UpsertSourceMeta(ctx context.Context, meta *SourceMetaVersion) error {
+	if meta == nil || strings.TrimSpace(meta.FeedName) == "" {
+		return fmt.Errorf("empty source meta feed name")
+	}
+
+	if strings.TrimSpace(meta.Source) == "" {
+		return fmt.Errorf("empty source for meta feed=%s", meta.FeedName)
+	}
+
+	// 使用 (source, feed_name) 作为唯一键做真正的 UPSERT。
+	if err := db.orm.WithContext(ctx).
+		Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "source"}, {Name: "feed_name"}},
+			DoUpdates: clause.AssignmentColumns([]string{"last_modified", "checksum", "updated_at"}),
+		}).
+		Create(meta).Error; err != nil {
+		return fmt.Errorf("upsert source meta failed (feed=%s): %w", meta.FeedName, err)
+	}
 	return nil
 }

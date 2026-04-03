@@ -5,6 +5,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"loupe/common"
+	metadata "loupe/internal/fetcher/matedata"
+	"loupe/internal/vulndb"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -70,13 +73,13 @@ type NVDFetcher struct {
 	LocalFeedDir string
 
 	// MetaStore 用于持久化 NVD feed 的 .meta 信息，以便下次运行时做增量判断。
-	MetaStore NVDMetaStore
+	MetaStore *metadata.MetaStore
 
 	Options Options
 }
 
 // NewNVDFetcher 创建一个 NVDFetcher 实例，默认使用 NVD JSON 2.0 Feeds 模式。
-func NewNVDFetcher(opts Options) *NVDFetcher {
+func NewNVDFetcher(opts Options, db *vulndb.DB) *NVDFetcher {
 	return &NVDFetcher{
 		Client:      http.DefaultClient,
 		FeedBaseURL: "https://nvd.nist.gov/feeds/json/cve/2.0",
@@ -85,6 +88,7 @@ func NewNVDFetcher(opts Options) *NVDFetcher {
 		// 默认将本地 feed 目录设置为 ./data/nvd/cve，调用方也可以根据需要覆盖。
 		LocalFeedDir: "./data/nvd/cve",
 		Options:      opts,
+		MetaStore:    metadata.NewMetaStore(db),
 	}
 }
 
@@ -311,13 +315,13 @@ func (f *NVDFetcher) DownloadFeeds(ctx context.Context, names []string) error {
 				return err
 			}
 
-			localMeta, err := f.MetaStore.GetNVDMeta(ctx, name)
+			localMeta, err := f.MetaStore.GetSourceMeta(ctx, common.VulnSourceNVD, name)
 			if err != nil {
 				return fmt.Errorf("nvd download: get local meta for %s failed: %w", name, err)
 			}
 			// 仅当本地已有 meta 且对应的 .json.gz 文件也存在时，才根据 lastModifiedDate 跳过下载。
 			// 这样可以避免：文件曾经损坏或被手动删除，但 meta 记录仍为最新，导致永远 skip 的情况。
-			if localMeta != nil && localMeta.LastModifiedDate == remoteMeta.LastModifiedDate {
+			if localMeta != nil && localMeta.LastModified == remoteMeta.LastModifiedDate {
 				localPath := filepath.Join(f.LocalFeedDir, name)
 				if _, statErr := os.Stat(localPath); statErr == nil {
 					// 文件存在且元数据一致，安全跳过下载
@@ -350,12 +354,13 @@ func (f *NVDFetcher) DownloadFeeds(ctx context.Context, names []string) error {
 
 		// 2) 更新本地 MetaStore 记录
 		if f.MetaStore != nil && remoteMeta != nil {
-			rec := &NVDMetaRecord{
-				FeedName:         name,
-				LastModifiedDate: remoteMeta.LastModifiedDate,
-				SHA256:           remoteMeta.SHA256,
+			rec := &vulndb.SourceMetaVersion{
+				Source:       common.VulnSourceNVD,
+				FeedName:     name,
+				LastModified: remoteMeta.LastModifiedDate,
+				Checksum:     remoteMeta.SHA256,
 			}
-			if err := f.MetaStore.UpsertNVDMeta(ctx, rec); err != nil {
+			if err := f.MetaStore.UpsertSourceMeta(ctx, rec); err != nil {
 				return fmt.Errorf("nvd download: upsert meta for %s failed: %w", name, err)
 			}
 		}
@@ -396,7 +401,7 @@ func (f *NVDFetcher) fetchFromLocalFeeds(ctx context.Context) ([]RawAdvisory, er
 
 		// 这里只负责记录本地文件路径，避免把完整 JSON 读入内存
 		advisories = append(advisories, RawAdvisory{
-			Source: SourceNVD,
+			Source: common.VulnSourceNVD,
 			// Payload 留空，上层解析器将基于 file_path 进行流式解压和解析
 			Payload: nil,
 			Metadata: map[string]string{

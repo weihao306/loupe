@@ -1,12 +1,18 @@
-package vulndb
+package parser
 
 import (
+	"context"
 	"fmt"
 	"loupe/common"
 	"loupe/internal/fetcher"
+	"loupe/internal/vulndb"
 )
 
-func NewParser(vulnSource string, f fetcher.Fetcher, db *DB) (any, error) {
+type Parser interface {
+	UpsertDB(ctx context.Context) error
+}
+
+func NewParser(vulnSource string, f fetcher.Fetcher, db *vulndb.DB) (Parser, error) {
 	switch vulnSource {
 	case common.VulnSourceAlpine:
 		return NewAlpineParser(f, db), nil

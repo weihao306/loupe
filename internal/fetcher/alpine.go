@@ -4,6 +4,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"loupe/common"
+	metadata "loupe/internal/fetcher/matedata"
+	"loupe/internal/logger"
+	"loupe/internal/vulndb"
 	"net/http"
 	"regexp"
 	"sort"
@@ -34,30 +38,16 @@ type AlpineFetcher struct {
 
 	// MetaStore 用于持久化 Alpine secdb JSON 文件的元信息（如 ETag / Last-Modified），
 	// 以便下次运行时做增量判断。由 internal/vulndb 实现，并在构造 AlpineFetcher 时注入。
-	MetaStore AlpineMetaStore
+	MetaStore *metadata.MetaStore
 
 	Options Options
 }
 
-// AlpineMetaRecord 表示单个 Alpine secdb JSON 文件的元信息记录。
-// 由 internal/vulndb 层转换为 SourceMetaVersion 存储到数据库中。
-type AlpineMetaRecord struct {
-	FeedName     string
-	LastModified string
-	ETag         string
-}
-
-// AlpineMetaStore 描述 Alpine secdb 元信息在持久化层的读写接口。
-// 具体实现位于 internal/vulndb，由 NewAlpineMetaStore 适配。
-type AlpineMetaStore interface {
-	GetAlpineMeta(ctx context.Context, feedName string) (*AlpineMetaRecord, error)
-	UpsertAlpineMeta(ctx context.Context, meta *AlpineMetaRecord) error
-}
-
-func NewAlpineFetcher(opts Options) *AlpineFetcher {
+func NewAlpineFetcher(opts Options, db *vulndb.DB) *AlpineFetcher {
 	return &AlpineFetcher{
-		Client:  http.DefaultClient,
-		Options: opts,
+		Client:    http.DefaultClient,
+		Options:   opts,
+		MetaStore: metadata.NewMetaStore(db),
 	}
 }
 
@@ -201,10 +191,7 @@ func (f *AlpineFetcher) Fetch(ctx context.Context) ([]RawAdvisory, error) {
 			// 若提供了 MetaStore，则尝试从中读取上一次记录的 ETag / Last-Modified，
 			// 作为条件请求头发给 Alpine 上游，实现每个 feed 维度的增量抓取。
 			if f.MetaStore != nil {
-				if rec, err := f.MetaStore.GetAlpineMeta(ctx, feedName); err == nil && rec != nil {
-					if strings.TrimSpace(rec.ETag) != "" {
-						req.Header.Set("If-None-Match", rec.ETag)
-					}
+				if rec, err := f.MetaStore.GetSourceMeta(ctx, common.VulnSourceAlpine, feedName); err == nil && rec != nil {
 					if strings.TrimSpace(rec.LastModified) != "" {
 						req.Header.Set("If-Modified-Since", rec.LastModified)
 					}
@@ -241,7 +228,8 @@ func (f *AlpineFetcher) Fetch(ctx context.Context) ([]RawAdvisory, error) {
 				body, err := io.ReadAll(resp.Body)
 				if err != nil {
 					// 读取失败时直接 panic，由外层调用栈暴露错误，避免静默丢数据
-					panic(fmt.Errorf("alpine fetch: read body %s: %w", url, err))
+					logger.Error("alpine fetch: read body %s: %w", url, err)
+					return
 				}
 
 				// 从响应头中提取最新的 ETag / Last-Modified，用于 MetaStore 持久化
@@ -260,19 +248,19 @@ func (f *AlpineFetcher) Fetch(ctx context.Context) ([]RawAdvisory, error) {
 				}
 
 				advisories = append(advisories, RawAdvisory{
-					Source:   SourceAlpine,
+					Source:   common.VulnSourceAlpine,
 					Payload:  body,
 					Metadata: metadata,
 				})
 
 				// 将本次返回的 meta 信息写入 MetaStore，以便下次增量抓取使用。
 				if f.MetaStore != nil {
-					metaRec := &AlpineMetaRecord{
+					metaRec := &vulndb.SourceMetaVersion{
 						FeedName:     feedName,
 						LastModified: lastModified,
-						ETag:         etag,
+						Source:       common.OSAlpine,
 					}
-					if err := f.MetaStore.UpsertAlpineMeta(ctx, metaRec); err != nil {
+					if err := f.MetaStore.UpsertSourceMeta(ctx, metaRec); err != nil {
 						// 为避免影响主流程，这里仅打印错误，不中断全量抓取
 						fmt.Printf("alpine fetch: upsert meta failed for %s: %v\n", feedName, err)
 					}

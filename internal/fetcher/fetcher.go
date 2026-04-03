@@ -4,17 +4,12 @@ import (
 	"context"
 	"fmt"
 	"loupe/common"
+	"loupe/internal/vulndb"
 	"time"
 )
 
 // SourceID 表示漏洞数据源标识，例如 "alpine"、"nvd"、"osv"。
 type SourceID string
-
-const (
-	SourceAlpine SourceID = "alpine"
-	SourceNVD    SourceID = "nvd"
-	SourceOSV    SourceID = "osv"
-)
 
 // Options 表示从远端漏洞数据源拉取数据时的通用参数。
 type Options struct {
@@ -53,13 +48,13 @@ type Fetcher interface {
 	Fetch(ctx context.Context) ([]RawAdvisory, error)
 }
 
-func NewFetcher(vulnSource string, options Options) (Fetcher, error) {
+func NewFetcher(vulnSource string, options Options, db *vulndb.DB) (Fetcher, error) {
 	switch vulnSource {
 	case common.VulnSourceAlpine:
-		return NewAlpineFetcher(options), nil
+		return NewAlpineFetcher(options, db), nil
 	case common.VulnSourceNVD:
-		return NewNVDFetcher(options), nil
+		return NewNVDFetcher(options, db), nil
 	default:
-		return nil, fmt.Errorf("unsupport vuln source: %s", vulnSource)
+		return nil, fmt.Errorf("unsupported vuln source: %s", vulnSource)
 	}
 }
