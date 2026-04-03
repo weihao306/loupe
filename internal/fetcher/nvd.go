@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 	"loupe/common"
-	metadata "loupe/internal/fetcher/matedata"
+	"loupe/internal/fetcher/metadata"
 	"loupe/internal/vulndb"
 	"net/http"
 	"os"
@@ -26,27 +26,6 @@ import (
 //        对于 lastModifiedDate 与本地版本表一致的 feed，将跳过下载，以减少网络和解析压力。
 //   2) Fetch / FetchFromIndex: 直接从 LocalFeedDir 中读取 *.json.gz，解压并作为 RawAdvisory 返回；
 //   3) 上层 NVDParser 使用 ParsePage 解析 RawAdvisory.Payload（完整 JSON），无需关心来源。
-//
-// 元数据版本表在 internal/vulndb 中维护：
-//   - 表名：nvd_meta_versions
-//   - 用于记录每个 feed（例如 nvdcve-2.0-2024.json.gz）的 lastModifiedDate / sha256 等信息。
-//   - DownloadFeeds 会调用 MetaStore 接口读取和更新这些元信息。
-
-// NVDMetaVersion 存储在数据库中的单条 NVD feed 元信息记录（由 vulndb 模块定义）。
-// 这里定义一个精简接口，用于解耦 fetcher 与具体 DB 实现。
-type NVDMetaRecord struct {
-	FeedName         string
-	LastModifiedDate string
-	SHA256           string
-}
-
-// NVDMetaStore 抽象出 NVD feed 元信息在数据库中的读写接口。
-// 由 internal/vulndb 实现，并在构造 NVDFetcher 时注入。
-
-type NVDMetaStore interface {
-	GetNVDMeta(ctx context.Context, feedName string) (*NVDMetaRecord, error)
-	UpsertNVDMeta(ctx context.Context, meta *NVDMetaRecord) error
-}
 
 type NVDFetcher struct {
 	// JSON 2.0 Feeds（压缩包）下载基础地址，默认：https://nvd.nist.gov/feeds/json/cve/2.0

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"io"
 	"loupe/common"
-	metadata "loupe/internal/fetcher/matedata"
+	"loupe/internal/fetcher/metadata"
 	"loupe/internal/logger"
 	"loupe/internal/vulndb"
 	"net/http"
@@ -39,8 +39,7 @@ type AlpineFetcher struct {
 	// MetaStore 用于持久化 Alpine secdb JSON 文件的元信息（如 ETag / Last-Modified），
 	// 以便下次运行时做增量判断。由 internal/vulndb 实现，并在构造 AlpineFetcher 时注入。
 	MetaStore *metadata.MetaStore
-
-	Options Options
+	Options   Options
 }
 
 func NewAlpineFetcher(opts Options, db *vulndb.DB) *AlpineFetcher {
