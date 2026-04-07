@@ -18,6 +18,8 @@ func NewParser(vulnSource string, f fetcher.Fetcher, db *vulndb.DB) (Parser, err
 		return NewAlpineParser(f, db), nil
 	case common.VulnSourceNVD:
 		return NewNVDParser(f, db), nil
+	case common.VulnSourceDebian:
+		return NewDebianParser(f, db), nil
 	default:
 		return nil, fmt.Errorf("unsupport vuln source: %s", vulnSource)
 	}

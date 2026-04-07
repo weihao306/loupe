@@ -54,6 +54,8 @@ func NewFetcher(vulnSource string, options Options, db *vulndb.DB) (Fetcher, err
 		return NewAlpineFetcher(options, db), nil
 	case common.VulnSourceNVD:
 		return NewNVDFetcher(options, db), nil
+	case common.VulnSourceDebian:
+		return NewDebianFetcher(options, db), nil
 	default:
 		return nil, fmt.Errorf("unsupported vuln source: %s", vulnSource)
 	}
