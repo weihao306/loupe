@@ -1,15 +1,10 @@
 package inventory
 
-type OSType string
-
-const (
-	OSFamilyAlpine OSType = "alpine"
-)
-
 type PackageType string
 
 const (
 	PkgTypeAPK PackageType = "apk"
+	PkgTypeDeb PackageType = "deb"
 )
 
 type OS struct {
@@ -24,7 +19,7 @@ type Package struct {
 	Name    string `json:"name"`
 	Version string `json:"version"`
 	Arch    string `json:"arch,omitempty"`
-	Type    string `json:"type"`               // 固定 "apk" for now
+	Type    string `json:"type"`               // 包管理类型，如 "apk"、"deb"
 	Source  string `json:"source,omitempty"`   // origin/repo
 	LayerID string `json:"layer_id,omitempty"` // 预留
 }
