@@ -272,53 +272,86 @@ func (p *DebianParser) buildAPs(pkgName, cveID string, entry *DebianCVEEntry) []
 			unaffected = true
 		}
 
-		// Debian JSON 中，repositories 一般包含该 release 对应的仓库名和版本号。
-		// 例如：{"bookworm": "2.3.1+dfsg1-1+deb12u1"}
-		var repoVersions []string
-		var firstRepo, firstVer string
-		for repo, ver := range info.Repositories {
-			repo = strings.TrimSpace(repo)
-			ver = strings.TrimSpace(ver)
-			if repo == "" && ver == "" {
-				continue
+		// Debian JSON 中，repositories 一般包含该 release 对应的仓库名和版本信息：
+		// {
+		//   "repositories": {
+		//     "bookworm": {
+		//       "version": "1.2.4-1"
+		//     }
+		//   }
+		// }
+		// 这里的 version 是“仓库中当前有的版本”，不要与 fixed_version 混淆。
+		var firstRepo string
+		if len(info.Repositories) > 0 {
+			// 为保证稳定性，对 key 排序后取第一个仓库作为代表。
+			repoNames := make([]string, 0, len(info.Repositories))
+			for name := range info.Repositories {
+				repoNames = append(repoNames, name)
 			}
-			if firstRepo == "" && firstVer == "" {
-				firstRepo, firstVer = repo, ver
-			}
-			repoVersions = append(repoVersions, fmt.Sprintf("%s=%s", repo, ver))
+			sort.Strings(repoNames)
+			firstRepoName := repoNames[0]
+			firstRepo = strings.TrimSpace(firstRepoName)
 		}
-		sort.Strings(repoVersions)
+
+		osVersion := DebianCodenameToVersion(rel)
+		if osVersion == "" {
+			// 如果未能识别该代号，则原样保留
+			osVersion = rel
+		}
 
 		ap := vulndb.AffectedPackage{
 			VulnID:      cveID,
 			PackageName: pkgName,
 			Ecosystem:   string(common.VulnSourceDebian),
 			OSFamily:    common.OSDebian,
-			OSVersion:   rel,
+			OSVersion:   osVersion,
 			Repository:  firstRepo,
 		}
 
+		// fixed_version 是“修复该漏洞的版本”，与 repositories 中的 version 含义不同。
 		fixedVer := strings.TrimSpace(info.FixedVersion)
-		if fixedVer == "0" || fixedVer == "" {
-			// Debian 的示例中 fixed_version 为 "0"，表示“参见 repositories 中的修复版本”；
-			// 这里取 firstVer 作为 best-effort 修复版本。
-			if firstVer != "" {
-				fixedVer = firstVer
+		affectedAll := false
+		switch fixedVer {
+		case "", "0":
+			// 不提供修复版本 => 所有版本受影响
+			affectedAll = true
+		default:
+			if !unaffected {
+				ap.FixedVersion = fixedVer
 			}
 		}
 
-		if fixedVer != "" && !unaffected {
-			ap.FixedVersion = fixedVer
-		}
-
-		// VersionConstraint 暂时使用一个简单的 "< fixedVer" 或 "" 表示，后续可以根据
+		// VersionConstraint 暂时使用一个简单的 "< fixedVer" 或 "*" 表示，后续可以根据
 		// Debian 的版本规则扩展为更精确的约束表达式。
-		if ap.FixedVersion != "" {
-			ap.VersionConstraint = "<" + ap.FixedVersion
+		if !unaffected {
+			if affectedAll {
+				ap.VersionConstraint = "*"
+			} else if ap.FixedVersion != "" {
+				ap.VersionConstraint = "<" + ap.FixedVersion
+			}
 		}
 
 		aps = append(aps, ap)
 	}
 
 	return aps
+}
+
+var debianCodenameVersionMap = map[string]string{
+	"duke":     "15",
+	"forky":    "14",
+	"trixie":   "13",
+	"bookworm": "12",
+	"bullseye": "11",
+	"buster":   "10",
+	"stretch":  "9",
+	"jessie":   "8",
+}
+
+func DebianCodenameToVersion(code string) string {
+	code = strings.ToLower(strings.TrimSpace(code))
+	if v, ok := debianCodenameVersionMap[code]; ok {
+		return v
+	}
+	return ""
 }

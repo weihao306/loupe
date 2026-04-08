@@ -35,7 +35,6 @@ func (t *TableReport) InvRender(w io.Writer) error {
 	printField("Name", t.inv.OS.Name)
 	printField("Version", t.inv.OS.Version)
 	printField("ID", t.inv.OS.ID)
-	printField("Family", t.inv.OS.ID)
 	printField("Pretty", t.inv.OS.Pretty)
 	tw.Flush()
 
@@ -77,6 +76,9 @@ func (t *TableReport) VulnRender(w io.Writer) error {
 	printField("Family", os.Family)
 	printField("Name", os.Name)
 	printField("Version", os.Version)
+	printField("Packages", fmt.Sprintf("%d", os.PackageSize))
+	printField("Vulns", fmt.Sprintf("%d", os.VulnSize))
+
 	tw.Flush()
 
 	// 包与漏洞表

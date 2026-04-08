@@ -16,9 +16,11 @@ type VulnReport struct {
 
 // OSView 是报告中展示的 OS 信息视图。
 type OSView struct {
-	Family  string `json:"family"`
-	Name    string `json:"name"`
-	Version string `json:"version"`
+	Family      string `json:"family"`
+	Name        string `json:"name"`
+	Version     string `json:"version"`
+	PackageSize int    `json:"package_count"`
+	VulnSize    int    `json:"vuln_count"`
 }
 
 // PackageVulns 代表一个包以及命中的漏洞列表。

@@ -31,12 +31,11 @@ func NewReporter(oType string, args Args) (Reporter, error) {
 
 // BuildVulnReport 将 inventory 与匹配到的漏洞归一化为 VulnReport 结构，供 JSON / table 等多种渲染器复用。
 func BuildVulnReport(inv *inventory.Inventory, vulns []vulndb.MatchedVuln) VulnReport {
-	vr := VulnReport{
-		OS: OSView{
-			Family:  inv.OS.ID,
-			Name:    inv.OS.Name,
-			Version: inv.OS.Version,
-		},
+	vr := VulnReport{}
+	vr.OS = OSView{
+		Family:  inv.OS.ID,
+		Name:    inv.OS.Name,
+		Version: inv.OS.Version,
 	}
 
 	// 基于 inventory 中的包初始化包视图
@@ -54,17 +53,13 @@ func BuildVulnReport(inv *inventory.Inventory, vulns []vulndb.MatchedVuln) VulnR
 
 	// 构建包索引，便于将 MatchedVuln 归并到对应包
 	index := make(map[string]int, len(pkgs))
-	keyOf := func(name, version string) string {
-		return name + "@" + version
-	}
 	for i, p := range pkgs {
-		index[keyOf(p.Name, p.Version)] = i
+		index[p.Name] = i
 	}
 
 	if len(vulns) > 0 {
 		for _, mv := range vulns {
-			k := keyOf(mv.AffectedPackage.PackageName, mv.AffectedPackage.VersionConstraint)
-			if idx, ok := index[k]; ok {
+			if idx, ok := index[mv.AffectedPackage.PackageName]; ok {
 				entry := VulnEntry{
 					ID:              mv.Vulnerability.ID,
 					Source:          mv.Vulnerability.Source,
@@ -84,5 +79,15 @@ func BuildVulnReport(inv *inventory.Inventory, vulns []vulndb.MatchedVuln) VulnR
 	}
 
 	vr.Packages = pkgs
+
+	// 填充 OS 统计字段
+	totalPkgs := len(vr.Packages)
+	totalVulns := 0
+	for _, pkg := range vr.Packages {
+		totalVulns += len(pkg.Vulns)
+	}
+	vr.OS.PackageSize = totalPkgs
+	vr.OS.VulnSize = totalVulns
+
 	return vr
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"loupe/internal/extract"
 	"loupe/internal/inventory"
+	"loupe/internal/logger"
 	"loupe/internal/matcher"
 	"loupe/internal/provider"
 	"loupe/internal/report"
@@ -61,6 +62,7 @@ func (s *ScanService) Scan(req *ScanRequest) error {
 	if err != nil {
 		return fmt.Errorf("match inventory failed: %w", err)
 	}
+	logger.InfoCtx(ctx, "vulnerabilities matched", "count", len(vulns))
 	report, err := report.NewReporter(req.ReportFormat, report.Args{Inv: inv, Vulns: vulns})
 	if err != nil {
 		return err

@@ -42,18 +42,18 @@ func (m *DebianMatcher) MatchInventory(ctx context.Context, inv *inventory.Inven
 			continue
 		}
 
-		logger.DebugCtx(ctx, "affected packages found", "count", len(affectedPkgs))
+		logger.DebugCtx(ctx, "affected packages found", "count", len(affectedPkgs), "package", pkg.Name, "version", pkg.Version)
 
-		for _, ap := range affectedPkgs {
-			logger.DebugCtx(ctx, "checking vuln version constraint", "vuln_id", ap.VulnID, "constraint", ap.VersionConstraint)
+		for i, ap := range affectedPkgs {
+			logger.DebugCtx(ctx, "checking vuln version constraint", "index", i, "vuln_id", ap.VulnID, "constraint", ap.VersionConstraint, "fixed_version", ap.FixedVersion)
 
 			match, err := matchVersion(pkg.Version, ap.VersionConstraint, compareDebVersion)
 			if err != nil {
-				logger.ErrorCtx(ctx, "match version failed", "vuln_id", ap.VulnID, "err", err)
+				logger.ErrorCtx(ctx, "match version failed", "vuln_id", ap.VulnID, "err", err, "pkg_version", pkg.Version, "constraint", ap.VersionConstraint)
 				continue
 			}
 			if !match {
-				logger.DebugCtx(ctx, "package version not affected", "vuln_id", ap.VulnID)
+				logger.DebugCtx(ctx, "package version not affected", "vuln_id", ap.VulnID, "pkg_version", pkg.Version, "constraint", ap.VersionConstraint)
 				continue
 			}
 
@@ -63,7 +63,7 @@ func (m *DebianMatcher) MatchInventory(ctx context.Context, inv *inventory.Inven
 				continue
 			}
 
-			logger.DebugCtx(ctx, "vulnerability matched", "vuln_id", ap.VulnID, "pkg_name", pkg.Name, "pkg_version", pkg.Version)
+			logger.DebugCtx(ctx, "vulnerability matched", "vuln_id", ap.VulnID, "pkg_name", pkg.Name, "pkg_version", pkg.Version, "constraint", ap.VersionConstraint, "fixed_version", ap.FixedVersion)
 
 			res = append(res, vulndb.MatchedVuln{
 				Vulnerability:   *vuln,
