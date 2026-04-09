@@ -23,7 +23,7 @@ var (
 	debug bool
 )
 
-const versions = "0.1.0"
+const versions = "0.2.0"
 
 func Execute() error {
 	// 根命令统一处理 logger 初始化（含 --debug 开关）
