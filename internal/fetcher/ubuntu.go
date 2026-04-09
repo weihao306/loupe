@@ -158,6 +158,10 @@ func (f *UbuntuFetcher) doDownloadWithRetry(ctx context.Context, urlStr string, 
 }
 
 // Download 拉取所有配置的 Ubuntu 发行版 OVAL XML（bz2）到本地目录，并返回已下载文件路径列表。
+//
+// 下载完成后，会针对每个 release 在 MetaStore 中写入一条 SourceMetaVersion 记录，
+// 以 Source=VulnSourceUbuntu、FeedName=com.ubuntu.<release>.pkg.oval.xml.bz2 标识，
+// LastModified 采用当前时间，Checksum 暂留空（后续可在解析阶段填充）。
 func (f *UbuntuFetcher) Download(ctx context.Context) ([]string, error) {
 	if f.LocalDir == "" {
 		return nil, fmt.Errorf("ubuntu download: LocalDir is empty")
@@ -212,6 +216,19 @@ func (f *UbuntuFetcher) Download(ctx context.Context) ([]string, error) {
 
 		if err := os.Rename(tmpPath, localPath); err != nil {
 			return nil, fmt.Errorf("ubuntu download: rename %s -> %s: %w", tmpPath, localPath, err)
+		}
+
+		// 写入/更新元数据记录
+		if f.MetaStore != nil {
+			rec := &vulndb.SourceMetaVersion{
+				Source:       common.VulnSourceUbuntu,
+				FeedName:     fileName,
+				LastModified: time.Now().UTC().Format(time.RFC3339),
+				Checksum:     "",
+			}
+			if err := f.MetaStore.UpsertSourceMeta(ctx, rec); err != nil {
+				return nil, fmt.Errorf("ubuntu download: upsert meta failed for %s: %w", fileName, err)
+			}
 		}
 
 		paths = append(paths, localPath)
