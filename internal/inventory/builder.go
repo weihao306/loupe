@@ -3,6 +3,7 @@ package inventory
 import (
 	"fmt"
 
+	"loupe/common"
 	"loupe/internal/analyzer"
 	"loupe/internal/extract"
 )
@@ -47,15 +48,27 @@ func (b *Builder) Build() (*Inventory, error) {
 		},
 		Packages: make([]Package, 0, len(pkgResult.Packages)),
 	}
+	pkgType := DetectPkgType(osResult.ID)
 	for _, p := range pkgResult.Packages {
 		inv.Packages = append(inv.Packages, Package{
 			Name:    p.Name,
 			Version: p.Version,
+			Type:    string(pkgType),
 			Arch:    p.Arch,
-			Type:    string(PkgTypeAPK),
 			Source:  p.Origin,
 		})
 	}
 
 	return inv, nil
+}
+
+func DetectPkgType(osId string) PackageType {
+	switch osId {
+	case common.OSAlpine:
+		return PkgTypeAPK
+	case common.OSDebian:
+		return PkgTypeDeb
+	default:
+		return ""
+	}
 }

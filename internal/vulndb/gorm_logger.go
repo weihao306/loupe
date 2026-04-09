@@ -104,8 +104,8 @@ func (l *gormLoggerAdapter) Trace(ctx context.Context, begin time.Time, fc func(
 		return
 	}
 
-	// 3) 普通 SQL：如果需要，按 Info 级别记录（可按需调整是否保留）
-	if l.logLevel >= gormlogger.Info {
+	// 3) 普通 SQL：默认不打印，避免日志过多；如需调试可临时打开
+	if false { // 如需调试 SQL，将 false 改为 l.logLevel >= gormlogger.Info
 		applog.InfoCtx(ctx,
 			"gorm sql",
 			"elapsed", elapsed.String(),

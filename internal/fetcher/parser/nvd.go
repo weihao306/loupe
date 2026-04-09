@@ -1,20 +1,20 @@
-package vulndb
+package parser
 
 import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"time"
 
+	"loupe/common"
 	"loupe/internal/fetcher"
 	"loupe/internal/logger"
+	"loupe/internal/vulndb"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // NVD v2 JSON struct NVD 响应顶层结构
@@ -156,18 +156,18 @@ type Reference struct {
 
 // NVDParser 负责将 NVD 的 RawAdvisory 解析为统一的 Vulnerability / AffectedPackage 结构。
 type NVDParser struct {
-	f  *fetcher.NVDFetcher
+	f  fetcher.Fetcher
 	db *gorm.DB
 }
 
-func NewNVDParser(f *fetcher.NVDFetcher, db *DB) *NVDParser {
-	return &NVDParser{f: f, db: db.orm}
+func NewNVDParser(f fetcher.Fetcher, db *vulndb.DB) *NVDParser {
+	return &NVDParser{f: f, db: db.GetOrm()}
 }
 
 // nvdStreamItem 表示从 NVD feed 解析得到的一条数据（可能包含 1 个漏洞和若干受影响包）。
 type nvdStreamItem struct {
-	Vuln *Vulnerability
-	APs  []AffectedPackage
+	Vuln *vulndb.Vulnerability
+	APs  []vulndb.AffectedPackage
 }
 
 // Parse 将本地 NVD feeds 解析为一个流，通过 channel 持续输出解析结果，避免一次性将全部结果堆积在内存中。
@@ -178,8 +178,8 @@ type nvdStreamItem struct {
 //   - 每解析出一个 Vulnerability 及其 AffectedPackage，就通过 outCh 发送一个 nvdStreamItem；
 //   - 所有 feed 解析结束后关闭 outCh；
 //   - 若中途遇到致命错误，会通过 errCh 返回错误，并由调用方负责处理和取消上下文。
-func (p *NVDParser) Parse(ctx context.Context, opt fetcher.Options, outCh chan<- nvdStreamItem) error {
-	raws, err := p.f.Fetch(ctx, opt)
+func (p *NVDParser) Parse(ctx context.Context, outCh chan<- nvdStreamItem) error {
+	raws, err := p.f.Fetch(ctx)
 	if err != nil {
 		return err
 	}
@@ -245,7 +245,7 @@ func (p *NVDParser) parseOneFeed(ctx context.Context, raw fetcher.RawAdvisory, o
 	} else if len(raw.Payload) > 0 {
 		// 向后兼容：如果仍然提供了完整 Payload，则保持旧行为。
 		if err := json.Unmarshal(raw.Payload, &resp); err != nil {
-			return fmt.Errorf("ERROR: unmarshal nvd advisory failed (file=%s): %v\n", raw.Metadata["file_path"], err)
+			return fmt.Errorf("unmarshal nvd advisory failed (file=%s): %w", raw.Metadata["file_path"], err)
 		}
 	} else {
 		// 即没有 file_path 也没有 Payload，无法解析，跳过
@@ -283,9 +283,9 @@ func (p *NVDParser) parseOneFeed(ctx context.Context, raw fetcher.RawAdvisory, o
 			}
 		}
 
-		v := Vulnerability{
+		v := vulndb.Vulnerability{
 			ID:     cve.ID,
-			Source: string(fetcher.SourceNVD),
+			Source: string(common.VulnSourceNVD),
 		}
 
 		// 选择英文描述作为 Summary / Detail 的主要来源
@@ -346,13 +346,13 @@ func (p *NVDParser) parseOneFeed(ctx context.Context, raw fetcher.RawAdvisory, o
 
 		// 解析参考链接
 		var refs []string
-		var refsMeta []ReferenceDetail
+		var refsMeta []vulndb.ReferenceDetail
 		for _, r := range cve.References {
 			if r.URL == "" {
 				continue
 			}
 			refs = append(refs, r.URL)
-			refsMeta = append(refsMeta, ReferenceDetail{
+			refsMeta = append(refsMeta, vulndb.ReferenceDetail{
 				URL:    r.URL,
 				Source: r.Source,
 				Tags:   r.Tags,
@@ -384,9 +384,9 @@ func (p *NVDParser) parseOneFeed(ctx context.Context, raw fetcher.RawAdvisory, o
 
 // pickBestCVSS 根据 Metrics 选择最优的 CVSS 记录，统一为 CVSSSummary。
 // 规则：优先 v3.1 Primary -> v3.1 任意 -> v3.0 -> v2。
-func pickBestCVSS(m Metrics) *CVSSSummary {
+func pickBestCVSS(m Metrics) *vulndb.CVSSSummary {
 	// helper: 从 v3 列表中找 Primary 或第一条
-	pickV3 := func(list []CVSSMetricV3) *CVSSSummary {
+	pickV3 := func(list []CVSSMetricV3) *vulndb.CVSSSummary {
 		if len(list) == 0 {
 			return nil
 		}
@@ -400,7 +400,7 @@ func pickBestCVSS(m Metrics) *CVSSSummary {
 		if chosen == nil {
 			chosen = &list[0]
 		}
-		return &CVSSSummary{
+		return &vulndb.CVSSSummary{
 			BaseScore:    chosen.CVSSData.BaseScore,
 			BaseSeverity: strings.ToUpper(chosen.CVSSData.BaseSeverity),
 			Vector:       chosen.CVSSData.VectorString,
@@ -418,7 +418,7 @@ func pickBestCVSS(m Metrics) *CVSSSummary {
 	// 回退到 v2
 	if len(m.CVSSMetricV2) > 0 {
 		c := m.CVSSMetricV2[0]
-		return &CVSSSummary{
+		return &vulndb.CVSSSummary{
 			BaseScore:    c.CVSSData.BaseScore,
 			BaseSeverity: strings.ToUpper(c.BaseSeverity),
 			Vector:       c.CVSSData.VectorString,
@@ -437,8 +437,8 @@ func pickBestCVSS(m Metrics) *CVSSSummary {
 //   - VersionConstraint 使用 VersionStartIncluding/VersionEndExcluding 粗略拼接
 //
 // 这样可以先保证有基本的匹配能力，后续可逐步增强。
-func buildAffectedPkg(vulnID string, configs []Configuration) []AffectedPackage {
-	var result []AffectedPackage
+func buildAffectedPkg(vulnID string, configs []Configuration) []vulndb.AffectedPackage {
+	var result []vulndb.AffectedPackage
 
 	for _, cfg := range configs {
 		for _, node := range cfg.Nodes {
@@ -455,7 +455,7 @@ func buildAffectedPkg(vulnID string, configs []Configuration) []AffectedPackage 
 					continue
 				}
 
-				ap := AffectedPackage{
+				ap := vulndb.AffectedPackage{
 					VulnID:        vulnID,
 					PackageName:   pkgName,
 					PackageVendor: pkgVendor,
@@ -521,14 +521,14 @@ func derivePackageNameFromCPE(cpe string) (string, string, string) {
 //   - 对于已存在的漏洞（同 ID），执行更新（覆盖 Summary、Detail、CVSS 等字段）；
 //   - 对于不存在的漏洞，执行插入；
 //   - AffectedPackage 采用简单策略：先删除 ecosystem="nvd" 的所有记录，再批量插入最新的。
-func (p *NVDParser) UpsertDB(ctx context.Context, opt fetcher.Options) error {
+func (p *NVDParser) UpsertDB(ctx context.Context) error {
 	items := make(chan nvdStreamItem, 1024)
 	parseErrCh := make(chan error, 1)
 
 	// 先删除所有 ecosystem = "nvd" 的 AffectedPackage，避免旧数据残留
 	if err := p.db.WithContext(ctx).
-		Where("ecosystem = ?", "nvd").
-		Delete(&AffectedPackage{}).
+		Where("ecosystem = ?", common.VulnSourceNVD).
+		Delete(&vulndb.AffectedPackage{}).
 		Error; err != nil {
 		return fmt.Errorf("[NVD] delete old affected packages failed: %w", err)
 	}
@@ -536,7 +536,7 @@ func (p *NVDParser) UpsertDB(ctx context.Context, opt fetcher.Options) error {
 	// 并行启动解析协程，通过 items channel 向下游推送数据
 	go func() {
 		defer close(items)
-		if err := p.Parse(ctx, opt, items); err != nil {
+		if err := p.Parse(ctx, items); err != nil {
 			parseErrCh <- err
 			return
 		}
@@ -594,74 +594,4 @@ func (p *NVDParser) UpsertDB(ctx context.Context, opt fetcher.Options) error {
 	fmt.Printf("[NVD] UpsertDB: streamed %d vulnerabilities, %d affected packages\n", countV, countAP)
 
 	return nil
-}
-
-// GetNVDMeta 查询指定 feed 的 SourceMetaVersion 记录（Source 固定为 "nvd"）。
-func (db *DB) GetNVDMeta(ctx context.Context, feedName string) (*SourceMetaVersion, error) {
-	var meta SourceMetaVersion
-	if err := db.orm.WithContext(ctx).
-		Where("source = ? AND feed_name = ?", "nvd", feedName).
-		First(&meta).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("get NVD meta failed (feed=%s): %w", feedName, err)
-	}
-	return &meta, nil
-}
-
-// UpsertNVDMeta 插入或更新指定 feed 的 SourceMetaVersion 记录（Source 固定为 "nvd"）。
-func (db *DB) UpsertNVDMeta(ctx context.Context, meta *SourceMetaVersion) error {
-	if meta == nil || strings.TrimSpace(meta.FeedName) == "" {
-		return fmt.Errorf("empty NVD meta feed name")
-	}
-	meta.Source = "nvd"
-
-	// 使用 (source, feed_name) 作为唯一键做真正的 UPSERT，避免重复 INSERT 触发唯一约束。
-	if err := db.orm.WithContext(ctx).
-		Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "source"}, {Name: "feed_name"}},
-			DoUpdates: clause.AssignmentColumns([]string{"last_modified", "checksum", "updated_at"}),
-		}).
-		Create(meta).Error; err != nil {
-		return fmt.Errorf("upsert NVD meta failed (feed=%s): %w", meta.FeedName, err)
-	}
-	return nil
-}
-
-// nvdMetaStoreAdapter 将 DB 的 SourceMetaVersion 封装成 fetcher.NVDMetaStore
-type nvdMetaStoreAdapter struct {
-	db *DB
-}
-
-// NewNVDMetaStore 对外提供一个 fetcher.NVDMetaStore 实现
-func NewNVDMetaStore(db *DB) fetcher.NVDMetaStore {
-	return &nvdMetaStoreAdapter{db: db}
-}
-
-// GetNVDMeta 实现 fetcher.NVDMetaStore 接口，从 DB 读取并转换成 NVDMetaRecord
-func (a *nvdMetaStoreAdapter) GetNVDMeta(ctx context.Context, feedName string) (*fetcher.NVDMetaRecord, error) {
-	meta, err := a.db.GetNVDMeta(ctx, feedName)
-	if err != nil || meta == nil {
-		return nil, err
-	}
-	return &fetcher.NVDMetaRecord{
-		FeedName:         meta.FeedName,
-		LastModifiedDate: meta.LastModified,
-		SHA256:           meta.Checksum,
-	}, nil
-}
-
-// UpsertNVDMeta 实现 fetcher.NVDMetaStore 接口，将 NVDMetaRecord 写入 DB
-func (a *nvdMetaStoreAdapter) UpsertNVDMeta(ctx context.Context, rec *fetcher.NVDMetaRecord) error {
-	if rec == nil {
-		return fmt.Errorf("nil NVD meta record")
-	}
-
-	meta := &SourceMetaVersion{
-		FeedName:     rec.FeedName,
-		LastModified: rec.LastModifiedDate,
-		Checksum:     rec.SHA256,
-	}
-	return a.db.UpsertNVDMeta(ctx, meta)
 }

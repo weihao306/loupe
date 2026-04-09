@@ -35,15 +35,13 @@ func (t *TableReport) InvRender(w io.Writer) error {
 	printField("Name", t.inv.OS.Name)
 	printField("Version", t.inv.OS.Version)
 	printField("ID", t.inv.OS.ID)
-	printField("Family", t.inv.OS.ID)
-	printField("IDLike", t.inv.OS.IDLike)
 	printField("Pretty", t.inv.OS.Pretty)
 	tw.Flush()
 
 	tw = tabwriter.NewWriter(w, 0, 8, 4, ' ', 0)
 	fmt.Fprintln(w, "\n>>> Packages List:")
-	fmt.Fprintln(tw, "Name\tVersion\tArch\tType\tSource\tLayer ID")
-	fmt.Fprintln(tw, "----\t-------\t----\t----\t------\t--------")
+	fmt.Fprintln(tw, "Name\tVersion\tArch\tType\tSource")
+	fmt.Fprintln(tw, "----\t-------\t----\t----\t------")
 	for _, pkg := range t.inv.Packages {
 		layerID := pkg.LayerID
 		if layerID == "" {
@@ -53,8 +51,8 @@ func (t *TableReport) InvRender(w io.Writer) error {
 		if source == "" {
 			source = "-"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
-			pkg.Name, pkg.Version, pkg.Arch, pkg.Type, source, layerID)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n",
+			pkg.Name, pkg.Version, pkg.Arch, pkg.Type, source)
 	}
 	tw.Flush()
 
@@ -78,6 +76,9 @@ func (t *TableReport) VulnRender(w io.Writer) error {
 	printField("Family", os.Family)
 	printField("Name", os.Name)
 	printField("Version", os.Version)
+	printField("Packages", fmt.Sprintf("%d", os.PackageSize))
+	printField("Vulns", fmt.Sprintf("%d", os.VulnSize))
+
 	tw.Flush()
 
 	// 包与漏洞表

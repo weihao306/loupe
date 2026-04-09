@@ -5,6 +5,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"loupe/common"
+	"loupe/internal/fetcher/metadata"
+	"loupe/internal/vulndb"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -23,27 +26,6 @@ import (
 //        对于 lastModifiedDate 与本地版本表一致的 feed，将跳过下载，以减少网络和解析压力。
 //   2) Fetch / FetchFromIndex: 直接从 LocalFeedDir 中读取 *.json.gz，解压并作为 RawAdvisory 返回；
 //   3) 上层 NVDParser 使用 ParsePage 解析 RawAdvisory.Payload（完整 JSON），无需关心来源。
-//
-// 元数据版本表在 internal/vulndb 中维护：
-//   - 表名：nvd_meta_versions
-//   - 用于记录每个 feed（例如 nvdcve-2.0-2024.json.gz）的 lastModifiedDate / sha256 等信息。
-//   - DownloadFeeds 会调用 MetaStore 接口读取和更新这些元信息。
-
-// NVDMetaVersion 存储在数据库中的单条 NVD feed 元信息记录（由 vulndb 模块定义）。
-// 这里定义一个精简接口，用于解耦 fetcher 与具体 DB 实现。
-type NVDMetaRecord struct {
-	FeedName         string
-	LastModifiedDate string
-	SHA256           string
-}
-
-// NVDMetaStore 抽象出 NVD feed 元信息在数据库中的读写接口。
-// 由 internal/vulndb 实现，并在构造 NVDFetcher 时注入。
-
-type NVDMetaStore interface {
-	GetNVDMeta(ctx context.Context, feedName string) (*NVDMetaRecord, error)
-	UpsertNVDMeta(ctx context.Context, meta *NVDMetaRecord) error
-}
 
 type NVDFetcher struct {
 	// JSON 2.0 Feeds（压缩包）下载基础地址，默认：https://nvd.nist.gov/feeds/json/cve/2.0
@@ -70,11 +52,13 @@ type NVDFetcher struct {
 	LocalFeedDir string
 
 	// MetaStore 用于持久化 NVD feed 的 .meta 信息，以便下次运行时做增量判断。
-	MetaStore NVDMetaStore
+	MetaStore *metadata.MetaStore
+
+	Options Options
 }
 
 // NewNVDFetcher 创建一个 NVDFetcher 实例，默认使用 NVD JSON 2.0 Feeds 模式。
-func NewNVDFetcher() *NVDFetcher {
+func NewNVDFetcher(opts Options, db *vulndb.DB) *NVDFetcher {
 	return &NVDFetcher{
 		Client:      http.DefaultClient,
 		FeedBaseURL: "https://nvd.nist.gov/feeds/json/cve/2.0",
@@ -82,6 +66,8 @@ func NewNVDFetcher() *NVDFetcher {
 		BaseDelay:   2 * time.Second,
 		// 默认将本地 feed 目录设置为 ./data/nvd/cve，调用方也可以根据需要覆盖。
 		LocalFeedDir: "./data/nvd/cve",
+		Options:      opts,
+		MetaStore:    metadata.NewMetaStore(db),
 	}
 }
 
@@ -308,13 +294,13 @@ func (f *NVDFetcher) DownloadFeeds(ctx context.Context, names []string) error {
 				return err
 			}
 
-			localMeta, err := f.MetaStore.GetNVDMeta(ctx, name)
+			localMeta, err := f.MetaStore.GetSourceMeta(ctx, common.VulnSourceNVD, name)
 			if err != nil {
 				return fmt.Errorf("nvd download: get local meta for %s failed: %w", name, err)
 			}
 			// 仅当本地已有 meta 且对应的 .json.gz 文件也存在时，才根据 lastModifiedDate 跳过下载。
 			// 这样可以避免：文件曾经损坏或被手动删除，但 meta 记录仍为最新，导致永远 skip 的情况。
-			if localMeta != nil && localMeta.LastModifiedDate == remoteMeta.LastModifiedDate {
+			if localMeta != nil && localMeta.LastModified == remoteMeta.LastModifiedDate {
 				localPath := filepath.Join(f.LocalFeedDir, name)
 				if _, statErr := os.Stat(localPath); statErr == nil {
 					// 文件存在且元数据一致，安全跳过下载
@@ -347,12 +333,13 @@ func (f *NVDFetcher) DownloadFeeds(ctx context.Context, names []string) error {
 
 		// 2) 更新本地 MetaStore 记录
 		if f.MetaStore != nil && remoteMeta != nil {
-			rec := &NVDMetaRecord{
-				FeedName:         name,
-				LastModifiedDate: remoteMeta.LastModifiedDate,
-				SHA256:           remoteMeta.SHA256,
+			rec := &vulndb.SourceMetaVersion{
+				Source:       common.VulnSourceNVD,
+				FeedName:     name,
+				LastModified: remoteMeta.LastModifiedDate,
+				Checksum:     remoteMeta.SHA256,
 			}
-			if err := f.MetaStore.UpsertNVDMeta(ctx, rec); err != nil {
+			if err := f.MetaStore.UpsertSourceMeta(ctx, rec); err != nil {
 				return fmt.Errorf("nvd download: upsert meta for %s failed: %w", name, err)
 			}
 		}
@@ -393,7 +380,7 @@ func (f *NVDFetcher) fetchFromLocalFeeds(ctx context.Context) ([]RawAdvisory, er
 
 		// 这里只负责记录本地文件路径，避免把完整 JSON 读入内存
 		advisories = append(advisories, RawAdvisory{
-			Source: SourceNVD,
+			Source: common.VulnSourceNVD,
 			// Payload 留空，上层解析器将基于 file_path 进行流式解压和解析
 			Payload: nil,
 			Metadata: map[string]string{
@@ -408,10 +395,10 @@ func (f *NVDFetcher) fetchFromLocalFeeds(ctx context.Context) ([]RawAdvisory, er
 // Fetch 保留旧接口签名，但不再从远程 API 分页抓取，而是：
 //  1. 先根据本地 MetaStore / .meta 信息自动增量下载 feeds（DownloadFeeds）
 //  2. 再从本地 feeds 目录读取并返回 RawAdvisory 列表。
-func (f *NVDFetcher) Fetch(ctx context.Context, opts Options) ([]RawAdvisory, error) {
+func (f *NVDFetcher) Fetch(ctx context.Context) ([]RawAdvisory, error) {
 	// 先拉取/更新所有 feeds，names 为空时会自动使用默认 year feeds。
 
-	if !opts.SkipDownloads {
+	if !f.Options.SkipDownloads {
 		if err := f.DownloadFeeds(ctx, nil); err != nil {
 			return nil, err
 		}
