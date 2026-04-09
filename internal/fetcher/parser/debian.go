@@ -337,20 +337,9 @@ func (p *DebianParser) buildAPs(pkgName, cveID string, entry *DebianCVEEntry) []
 	return aps
 }
 
-var debianCodenameVersionMap = map[string]string{
-	"duke":     "15",
-	"forky":    "14",
-	"trixie":   "13",
-	"bookworm": "12",
-	"bullseye": "11",
-	"buster":   "10",
-	"stretch":  "9",
-	"jessie":   "8",
-}
-
 func DebianCodenameToVersion(code string) string {
 	code = strings.ToLower(strings.TrimSpace(code))
-	if v, ok := debianCodenameVersionMap[code]; ok {
+	if v, ok := common.DebianReleaseMap[code]; ok {
 		return v
 	}
 	return ""

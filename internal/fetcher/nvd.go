@@ -64,8 +64,8 @@ func NewNVDFetcher(opts Options, db *vulndb.DB) *NVDFetcher {
 		FeedBaseURL: "https://nvd.nist.gov/feeds/json/cve/2.0",
 		MaxRetries:  3,
 		BaseDelay:   2 * time.Second,
-		// 默认将本地 feed 目录设置为 ./data/nvd/cve，调用方也可以根据需要覆盖。
-		LocalFeedDir: "./data/nvd/cve",
+		// 默认将本地 feed 目录设置为 ./data/nvd，调用方也可以根据需要覆盖。
+		LocalFeedDir: "./data/nvd",
 		Options:      opts,
 		MetaStore:    metadata.NewMetaStore(db),
 	}

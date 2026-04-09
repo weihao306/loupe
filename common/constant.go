@@ -12,6 +12,7 @@ const (
 const (
 	OSAlpine = "alpine"
 	OSDebian = "debian"
+	OSUbuntu = "ubuntu"
 )
 
 const (
@@ -24,4 +25,5 @@ const (
 	VulnSourceNVD    = "nvd"
 	VulnSourceOSV    = "osv"
 	VulnSourceDebian = "debian"
+	VulnSourceUbuntu = "ubuntu"
 )
