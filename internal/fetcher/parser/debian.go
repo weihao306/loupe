@@ -83,7 +83,6 @@ func (p *DebianParser) Parse(ctx context.Context, outCh chan<- debianStreamItem)
 	if len(raws) == 0 {
 		fmt.Printf("[Debian] no local Debian security-tracker JSON found, nothing to parse\n")
 		logger.Info("[Debian] no local Debian security-tracker JSON found, nothing to parse")
-		close(outCh)
 		return nil
 	}
 
@@ -111,12 +110,13 @@ func (p *DebianParser) UpsertDB(ctx context.Context) error {
 	// 先删除所有 ecosystem = "debian" 的 AffectedPackage，避免旧数据残留
 	if err := p.db.WithContext(ctx).
 		Where("ecosystem = ?", common.VulnSourceDebian).
+		Unscoped().
 		Delete(&vulndb.AffectedPackage{}).
 		Error; err != nil {
 		return fmt.Errorf("[Debian] delete old affected packages failed: %w", err)
 	} else {
-		fmt.Println("[Debian] delete old affected packages")
-		logger.Info("[Debian] delete old affected packages")
+		fmt.Println("[Debian] hard delete old affected packages")
+		logger.Info("[Debian] hard delete old affected packages")
 	}
 
 	// 异步启动解析协程，通过 items channel 向下游推送数据
@@ -337,20 +337,9 @@ func (p *DebianParser) buildAPs(pkgName, cveID string, entry *DebianCVEEntry) []
 	return aps
 }
 
-var debianCodenameVersionMap = map[string]string{
-	"duke":     "15",
-	"forky":    "14",
-	"trixie":   "13",
-	"bookworm": "12",
-	"bullseye": "11",
-	"buster":   "10",
-	"stretch":  "9",
-	"jessie":   "8",
-}
-
 func DebianCodenameToVersion(code string) string {
 	code = strings.ToLower(strings.TrimSpace(code))
-	if v, ok := debianCodenameVersionMap[code]; ok {
+	if v, ok := common.DebianReleaseMap[code]; ok {
 		return v
 	}
 	return ""

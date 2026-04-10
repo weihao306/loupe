@@ -188,7 +188,6 @@ func (p *NVDParser) Parse(ctx context.Context, outCh chan<- nvdStreamItem) error
 
 	if len(raws) == 0 {
 		fmt.Printf("[NVD] no local NVD feeds found, nothing to parse\n")
-		close(outCh)
 		return nil
 	}
 
@@ -459,8 +458,8 @@ func buildAffectedPkg(vulnID string, configs []Configuration) []vulndb.AffectedP
 					VulnID:        vulnID,
 					PackageName:   pkgName,
 					PackageVendor: pkgVendor,
-					Ecosystem:     "nvd",
-					OSFamily:      "generic",
+					Ecosystem:     common.VulnSourceNVD,
+					OSFamily:      common.OSGeneric,
 					OSVersion:     "",
 					CPE:           m.Criteria,
 				}
@@ -528,9 +527,13 @@ func (p *NVDParser) UpsertDB(ctx context.Context) error {
 	// 先删除所有 ecosystem = "nvd" 的 AffectedPackage，避免旧数据残留
 	if err := p.db.WithContext(ctx).
 		Where("ecosystem = ?", common.VulnSourceNVD).
+		Unscoped().
 		Delete(&vulndb.AffectedPackage{}).
 		Error; err != nil {
-		return fmt.Errorf("[NVD] delete old affected packages failed: %w", err)
+		return fmt.Errorf("[NVD] hard delete old affected packages failed: %w", err)
+	} else {
+		fmt.Println("[NVD] hard delete old affected packages")
+		logger.Info("[NVD] hard delete old affected packages")
 	}
 
 	// 并行启动解析协程，通过 items channel 向下游推送数据

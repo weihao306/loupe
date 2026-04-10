@@ -10,8 +10,10 @@ const (
 )
 
 const (
-	OSAlpine = "alpine"
-	OSDebian = "debian"
+	OSGeneric = "generic" // 通用的系统标识，用于不区分系统的数据来源
+	OSAlpine  = "alpine"
+	OSDebian  = "debian"
+	OSUbuntu  = "ubuntu"
 )
 
 const (
@@ -24,4 +26,5 @@ const (
 	VulnSourceNVD    = "nvd"
 	VulnSourceOSV    = "osv"
 	VulnSourceDebian = "debian"
+	VulnSourceUbuntu = "ubuntu"
 )

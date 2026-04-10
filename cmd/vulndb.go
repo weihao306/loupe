@@ -46,7 +46,8 @@ database, and show basic statistics of the stored data.`,
 		Short: "Fetch and import vulnerability data from remote source(s)",
 		Long: `fetch retrieves vulnerability advisories from configured data sources (such as
 Alpine security advisories) and imports them into a local SQLite database.
-This command will prepares data for later image vulnerability scanning.`,
+This command will prepares data for later image vulnerability scanning.
+Now data sources include nvd,alpine,debian`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			vulndb := app.NewVulnDBService()
 			req := &app.VulnDBRequest{

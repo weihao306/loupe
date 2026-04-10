@@ -16,8 +16,8 @@ func NewMatcher(osType string, db *vulndb.DB) (Matcher, error) {
 	switch osType {
 	case common.OSAlpine:
 		return NewAlpineMatcher(db), nil
-	case common.OSDebian:
-		return NewDebianMatcher(db), nil
+	case common.OSDebian, common.OSUbuntu:
+		return NewDebMatcher(db), nil
 	default:
 		return nil, fmt.Errorf("unsupported os type: %s", osType)
 	}
