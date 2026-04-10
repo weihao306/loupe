@@ -458,8 +458,8 @@ func buildAffectedPkg(vulnID string, configs []Configuration) []vulndb.AffectedP
 					VulnID:        vulnID,
 					PackageName:   pkgName,
 					PackageVendor: pkgVendor,
-					Ecosystem:     "nvd",
-					OSFamily:      "generic",
+					Ecosystem:     common.VulnSourceNVD,
+					OSFamily:      common.OSGeneric,
 					OSVersion:     "",
 					CPE:           m.Criteria,
 				}

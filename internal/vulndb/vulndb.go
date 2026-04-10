@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"loupe/common"
 	"strings"
 	"time"
 
@@ -92,12 +93,18 @@ func (db *DB) Migrate(ctx context.Context) error {
 }
 
 // FindAffectedPackage 查找包对应的漏洞（仅按名称/OS 过滤，不做版本匹配）
+//
+// 匹配规则：
+//  1. 精确匹配当前 OS 的记录（os_family = pkg.OSFamily 且 os_version = pkg.OSVersion）。
+//  2. 如果找不到任何记录，再回退匹配通用记录（os_family = common.OSGeneric，os_version 为空或通配）。
 func (db *DB) FindAffectedPackage(ctx context.Context, pkg PackageKey) ([]AffectedPackage, error) {
 	if pkg.PackageName == "" {
 		return nil, fmt.Errorf("package name is required")
 	}
 
 	var affected []AffectedPackage
+
+	// 1) 优先按具体 OS 精确匹配
 	query := db.orm.WithContext(ctx).Where("package_name = ?", pkg.PackageName)
 	if pkg.OSFamily != "" {
 		query = query.Where("os_family = ?", pkg.OSFamily)
@@ -108,6 +115,21 @@ func (db *DB) FindAffectedPackage(ctx context.Context, pkg PackageKey) ([]Affect
 
 	if err := query.Find(&affected).Error; err != nil {
 		return nil, fmt.Errorf("query affected packages failed: %w", err)
+	}
+
+	// 2) 如果没有命中，则回退到通用记录（OSGeneric）
+	if len(affected) == 0 {
+		fallbackQuery := db.orm.WithContext(ctx).
+			Where("package_name = ?", pkg.PackageName).
+			Where("os_family = ?", common.OSGeneric)
+
+		// 通用记录通常不区分 OS 版本，这里不再按 os_version 过滤
+		var genericAffected []AffectedPackage
+		if err := fallbackQuery.Find(&genericAffected).Error; err != nil {
+			return nil, fmt.Errorf("query generic affected packages failed: %w", err)
+		}
+
+		affected = append(affected, genericAffected...)
 	}
 
 	return affected, nil
