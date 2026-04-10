@@ -83,7 +83,6 @@ func (p *DebianParser) Parse(ctx context.Context, outCh chan<- debianStreamItem)
 	if len(raws) == 0 {
 		fmt.Printf("[Debian] no local Debian security-tracker JSON found, nothing to parse\n")
 		logger.Info("[Debian] no local Debian security-tracker JSON found, nothing to parse")
-		close(outCh)
 		return nil
 	}
 
@@ -111,12 +110,13 @@ func (p *DebianParser) UpsertDB(ctx context.Context) error {
 	// 先删除所有 ecosystem = "debian" 的 AffectedPackage，避免旧数据残留
 	if err := p.db.WithContext(ctx).
 		Where("ecosystem = ?", common.VulnSourceDebian).
+		Unscoped().
 		Delete(&vulndb.AffectedPackage{}).
 		Error; err != nil {
 		return fmt.Errorf("[Debian] delete old affected packages failed: %w", err)
 	} else {
-		fmt.Println("[Debian] delete old affected packages")
-		logger.Info("[Debian] delete old affected packages")
+		fmt.Println("[Debian] hard delete old affected packages")
+		logger.Info("[Debian] hard delete old affected packages")
 	}
 
 	// 异步启动解析协程，通过 items channel 向下游推送数据

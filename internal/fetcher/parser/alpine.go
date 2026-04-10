@@ -105,9 +105,13 @@ func (p *AlpineParser) UpsertDB(ctx context.Context) error {
 	// 先删除所有 ecosystem = "alpine" 的 AffectedPackage，避免旧数据残留
 	if err := p.db.WithContext(ctx).
 		Where("ecosystem = ?", common.OSAlpine).
+		Unscoped().
 		Delete(&vulndb.AffectedPackage{}).
 		Error; err != nil {
-		return fmt.Errorf("[Alpine] delete old affected packages failed: %w", err)
+		return fmt.Errorf("[Alpine] hard delete old affected packages failed: %w", err)
+	} else {
+		fmt.Println("[Alpine] hard delete old affected packages")
+		logger.Info("[Alpine] hard delete old affected packages")
 	}
 
 	// 并行启动解析协程，通过 items channel 向下游推送数据
