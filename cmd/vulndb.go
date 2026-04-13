@@ -10,7 +10,7 @@ import (
 
 var (
 	vulndbSkipDownload bool
-	fetchSource        string // 漏洞数据源标识（例如 alpine、nvd、osv、all）
+	fetchSource        string // 漏洞数据源标识（例如 alpin,nvd,debian, ubuntu, redhat）
 	dbPath             string // 漏洞数据库路径（SQLite 文件）
 )
 
@@ -47,7 +47,7 @@ database, and show basic statistics of the stored data.`,
 		Long: `fetch retrieves vulnerability advisories from configured data sources (such as
 Alpine security advisories) and imports them into a local SQLite database.
 This command will prepares data for later image vulnerability scanning.
-Now data sources include nvd,alpine,debian`,
+Now data sources include nvd,alpine,debian,redhat`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			vulndb := app.NewVulnDBService()
 			req := &app.VulnDBRequest{
@@ -62,7 +62,7 @@ Now data sources include nvd,alpine,debian`,
 			return nil
 		},
 	}
-	fetchCmd.Flags().StringVarP(&fetchSource, "source", "s", "nvd", "vulnerability data source identifier (e.g. alpine, nvd, osv, all)")
+	fetchCmd.Flags().StringVarP(&fetchSource, "source", "s", "nvd", "vulnerability data source identifier (e.g. alpine, nvd, debian, redhat)")
 	fetchCmd.Flags().StringVarP(&dbPath, "database", "d", "vuln.db", "path to SQLite file used to store vulnerability data")
 	fetchCmd.Flags().BoolVar(&vulndbSkipDownload, "skip-download", false, "skip downloading data and only parse existing local data files")
 
