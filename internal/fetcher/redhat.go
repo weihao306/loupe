@@ -1,49 +1,50 @@
 package fetcher
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"loupe/common"
 	"loupe/internal/fetcher/metadata"
+	"loupe/internal/logger"
 	"loupe/internal/vulndb"
 )
 
-// RedhatFetcher 负责从 Red Hat CSAF VEX 源下载最新的 tar.zst 包并在本地暴露文件路径。
+// RedhatFetcher 负责通过 Red Hat Security Data API 按“发行版本”拉取安全数据，并将
+// 原始 JSON 文件下载到本地，再通过 RawAdvisory 向上层暴露本地文件路径，供解析器使用。
 //
-// 数据源索引文件（archive_latest.txt）示例：
-//   https://security.access.redhat.com/data/csaf/v2/vex/archive_latest.txt
-// 其中每一行是一个最新归档文件名，例如：
-//   csaf_vex_2026-04-11.tar.zst
-// 对应 tarball 下载地址为：
-//   https://security.access.redhat.com/data/csaf/v2/vex/<fileName>
+// 设计目标：
+//   - Fetcher 只负责“拉取 & 本地存储 & 元数据记录”；
+//   - 实际 JSON 结构解析交给 parser 层（RedhatParser）；
+//   - 支持按产品发行版本（如 RHEL7/8/9）分别下载，减少不必要数据量；
+//   - 仍然通过 MetaStore 记录每个发行版 feed 的拉取时间等信息。
 //
-// Fetch 流程：
-//   1) 若 SkipDownloads=false，则先从 IndexURL 获取最新文件名，并下载到 LocalDir；
-//   2) 在 LocalDir 中查找所有 .tar.zst 文件，并以 RawAdvisory 形式返回本地文件路径。
-//      实际解压与解析由上层解析器负责。
-//
-// 元数据持久化：
-//   - 使用 MetaStore 记录最新文件名与下载时间，Source 使用 common.VulnSourceRedhat。
-//   - FeedName 采用归档文件名，例如 "csaf_vex_2026-04-11.tar.zst"。
+// Red Hat Security Data API 相关文档：
+//   https://access.redhat.com/documentation/en-us/red_hat_security_data_api
+//   https://www.redhat.com/en/blog/gathering-security-data-using-red-hat-security-data-api
 
 type RedhatFetcher struct {
-	// IndexURL 为最新归档索引文件地址，默认为：
-	//   https://security.access.redhat.com/data/csaf/v2/vex/archive_latest.txt
-	IndexURL string
-
-	// BaseURL 为归档文件下载基础地址，末尾必须带斜杠。
-	//   https://security.access.redhat.com/data/csaf/v2/vex/
+	// BaseURL 为 Security Data API 的基础 URL，末尾必须带斜杠。
+	// 例如：https://access.redhat.com/hydra/rest/securitydata/
 	BaseURL string
 
-	// LocalDir 为本地存放 CSAF VEX tar.zst 文件的目录，默认：./data/redhat
+	// Products 表示要拉取的 Red Hat 产品/发行版本列表，例如：
+	//   ["rhel-7", "rhel-8", "rhel-9"]
+	// 实际会映射到 API 的查询参数中。
+	Products []string
+
+	// SinceYear 表示仅拉取该年份及之后的 CVE（含边界），用于控制数据量，例如：2014。
+	// 约定：SinceYear <= 0 表示“全量模式”，不对年份做过滤，文件命名也不带 since 前缀。
+	SinceYear int
+
+	// LocalDir 为本地存放 Red Hat Security Data 文件的目录，默认：./data/redhat
 	LocalDir string
 
 	// Client 为 HTTP 客户端，若为空则使用 http.DefaultClient。
@@ -55,17 +56,19 @@ type RedhatFetcher struct {
 	// BaseDelay 为重试等待时间基数，实际等待为 BaseDelay * 2^(n-1)。<=0 时使用 2 秒。
 	BaseDelay time.Duration
 
-	// MetaStore 用于持久化最新归档文件的元数据（文件名、下载时间等）。
+	// MetaStore 用于持久化每个发行版 feed 的元数据（文件名、下载时间等）。
 	MetaStore *metadata.MetaStore
 
 	Options Options
 }
 
-// NewRedhatFetcher 创建一个 RedhatFetcher，使用 Red Hat 官方 CSAF VEX 源并写入 ./data/redhat。
+// NewRedhatFetcher 创建一个 RedhatFetcher，使用 Red Hat Security Data API 并写入 ./data/redhat。
+// 默认是“全量模式”：SinceYear = 0，不对年份做截断，文件命名也不带 since 前缀。
 func NewRedhatFetcher(opts Options, db *vulndb.DB) *RedhatFetcher {
 	return &RedhatFetcher{
-		IndexURL:   "https://security.access.redhat.com/data/csaf/v2/vex/archive_latest.txt",
-		BaseURL:    "https://security.access.redhat.com/data/csaf/v2/vex/",
+		BaseURL:    "https://access.redhat.com/hydra/rest/securitydata/",
+		Products:   []string{"rhel-6", "rhel-7", "rhel-8", "rhel-9", "rhel-10"},
+		SinceYear:  0, // 全量模式，不按年份过滤
 		LocalDir:   "./data/redhat",
 		Client:     http.DefaultClient,
 		MaxRetries: 3,
@@ -75,8 +78,8 @@ func NewRedhatFetcher(opts Options, db *vulndb.DB) *RedhatFetcher {
 	}
 }
 
-// doDownloadWithRetry 对指定 URL 执行带指数退避的下载，并将响应体写入 w。
-func (f *RedhatFetcher) doDownloadWithRetry(ctx context.Context, urlStr string, w io.Writer) error {
+// doDownloadWithRetry 对指定 URL 执行带指数退避的下载，并将响应体写入本地文件。
+func (f *RedhatFetcher) doDownloadWithRetry(ctx context.Context, urlStr, localPath string) error {
 	client := f.Client
 	if client == nil {
 		client = http.DefaultClient
@@ -91,6 +94,9 @@ func (f *RedhatFetcher) doDownloadWithRetry(ctx context.Context, urlStr string, 
 		baseDelay = 2 * time.Second
 	}
 
+	// 先创建临时文件，写完后再 rename，避免半写文件。
+	tmpPath := localPath + ".tmp"
+
 	var lastErr error
 
 	for attempt := 0; attempt <= maxRetries; attempt++ {
@@ -103,8 +109,14 @@ func (f *RedhatFetcher) doDownloadWithRetry(ctx context.Context, urlStr string, 
 			}
 		}
 
+		file, err := os.Create(tmpPath)
+		if err != nil {
+			return fmt.Errorf("redhat download: create %s: %w", tmpPath, err)
+		}
+
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, urlStr, nil)
 		if err != nil {
+			file.Close()
 			return fmt.Errorf("redhat download: new request %s: %w", urlStr, err)
 		}
 
@@ -118,27 +130,38 @@ func (f *RedhatFetcher) doDownloadWithRetry(ctx context.Context, urlStr string, 
 
 		resp, err := client.Do(req)
 		if err != nil {
+			file.Close()
 			lastErr = fmt.Errorf("redhat download: do request %s (attempt=%d): %w", urlStr, attempt+1, err)
 			continue
 		}
 
 		if resp.StatusCode == http.StatusNotModified {
 			resp.Body.Close()
+			file.Close()
+			// 不更新文件内容，但认为成功（本地已有最新版本）。
 			return nil
 		}
 
 		if resp.StatusCode != http.StatusOK {
 			lastErr = fmt.Errorf("redhat download: bad status %s for %s (attempt=%d)", resp.Status, urlStr, attempt+1)
 			resp.Body.Close()
+			file.Close()
 			continue
 		}
 
-		if _, err := io.Copy(w, resp.Body); err != nil {
+		if _, err := io.Copy(file, resp.Body); err != nil {
 			lastErr = fmt.Errorf("redhat download: write body for %s (attempt=%d): %w", urlStr, attempt+1, err)
 			resp.Body.Close()
+			file.Close()
 			continue
 		}
 		resp.Body.Close()
+		file.Close()
+
+		if err := os.Rename(tmpPath, localPath); err != nil {
+			lastErr = fmt.Errorf("redhat download: rename %s -> %s: %w", tmpPath, localPath, err)
+			continue
+		}
 
 		return nil
 	}
@@ -149,51 +172,34 @@ func (f *RedhatFetcher) doDownloadWithRetry(ctx context.Context, urlStr string, 
 	return lastErr
 }
 
-// fetchLatestFileName 从 IndexURL 下载 archive_latest.txt，并解析出最新的 tar.zst 文件名。
-func (f *RedhatFetcher) fetchLatestFileName(ctx context.Context) (string, error) {
-	indexURL := strings.TrimSpace(f.IndexURL)
-	if indexURL == "" {
-		indexURL = "https://security.access.redhat.com/data/csaf/v2/vex/archive_latest.txt"
+// buildAPIURLForProduct 构造指定产品与年份范围的 Security Data API URL。
+// 这里采用按 CVE JSON 列表的方式：
+//
+//	/cve.json?product=rhel-8&after=2014-01-01
+//
+// 实际参数可以根据需要调整，例如增加 before/is_affected 等过滤条件。
+func (f *RedhatFetcher) buildAPIURLForProduct(product string) string {
+	baseURL := strings.TrimSpace(f.BaseURL)
+	if baseURL == "" {
+		baseURL = "https://access.redhat.com/hydra/rest/securitydata/"
+	}
+	if !strings.HasSuffix(baseURL, "/") {
+		baseURL += "/"
 	}
 
-	client := f.Client
-	if client == nil {
-		client = http.DefaultClient
+	year := f.SinceYear
+	if year > 0 {
+		// 按年模式：只拉取该年份及之后的数据
+		after := fmt.Sprintf("%04d-01-01", year)
+		return fmt.Sprintf("%scve.json?product=%s&after=%s", baseURL, product, after)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, indexURL, nil)
-	if err != nil {
-		return "", fmt.Errorf("redhat index: new request %s: %w", indexURL, err)
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("redhat index: do request %s: %w", indexURL, err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("redhat index: bad status %s for %s", resp.Status, indexURL)
-	}
-
-	scanner := bufio.NewScanner(resp.Body)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		// 取第一条非空非注释行作为最新文件名，例如：csaf_vex_2026-04-11.tar.zst
-		return line, nil
-	}
-	if err := scanner.Err(); err != nil {
-		return "", fmt.Errorf("redhat index: scan body failed: %w", err)
-	}
-
-	return "", fmt.Errorf("redhat index: no valid filename found in %s", indexURL)
+	// 全量模式：不加 after 参数，由 API 返回全部历史数据
+	return fmt.Sprintf("%scve.json?product=%s", baseURL, product)
 }
 
-// DownloadLatest 下载最新的 Red Hat CSAF VEX tar.zst 文件并返回本地路径。
-func (f *RedhatFetcher) DownloadLatest(ctx context.Context) (string, error) {
+// downloadForProduct 使用 Security Data API 为单个产品下载 CVE JSON，并返回本地文件路径。
+func (f *RedhatFetcher) downloadForProduct(ctx context.Context, product string) (string, error) {
 	if f.LocalDir == "" {
 		return "", fmt.Errorf("redhat download: LocalDir is empty")
 	}
@@ -202,36 +208,25 @@ func (f *RedhatFetcher) DownloadLatest(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("redhat download: mkdir %s: %w", f.LocalDir, err)
 	}
 
-	fileName, err := f.fetchLatestFileName(ctx)
-	if err != nil {
-		return "", err
-	}
+	urlStr := f.buildAPIURLForProduct(product)
 
-	baseURL := strings.TrimSpace(f.BaseURL)
-	if baseURL == "" {
-		baseURL = "https://security.access.redhat.com/data/csaf/v2/vex/"
+	// 以 product + SinceYear 命名本地文件：
+	//   - SinceYear > 0: redhat-<product>-since-<year>-cve.json
+	//   - SinceYear <= 0: redhat-<product>-cve.json（全量模式）
+	year := f.SinceYear
+	var fileName string
+	if year > 0 {
+		fileName = fmt.Sprintf("redhat-%s-since-%d-cve.json", product, year)
+	} else {
+		fileName = fmt.Sprintf("redhat-%s-cve.json", product)
 	}
-	if !strings.HasSuffix(baseURL, "/") {
-		baseURL += "/"
-	}
-
-	urlStr := baseURL + fileName
 	localPath := filepath.Join(f.LocalDir, fileName)
-	tmpPath := localPath + ".tmp"
 
-	file, err := os.Create(tmpPath)
-	if err != nil {
-		return "", fmt.Errorf("redhat download: create %s: %w", tmpPath, err)
-	}
+	fmt.Printf("[Redhat] start download Security Data API: product=%s, url=%s\n", product, urlStr)
+	logger.Info("[Redhat] start download Security Data API for product=%s, url=%s", product, urlStr)
 
-	if err := f.doDownloadWithRetry(ctx, urlStr, file); err != nil {
-		file.Close()
+	if err := f.doDownloadWithRetry(ctx, urlStr, localPath); err != nil {
 		return "", err
-	}
-	file.Close()
-
-	if err := os.Rename(tmpPath, localPath); err != nil {
-		return "", fmt.Errorf("redhat download: rename %s -> %s: %w", tmpPath, localPath, err)
 	}
 
 	// 记录元数据
@@ -247,16 +242,32 @@ func (f *RedhatFetcher) DownloadLatest(ctx context.Context) (string, error) {
 		}
 	}
 
+	fmt.Printf("[Redhat] finished download Security Data API: product=%s, saved=%s\n", product, localPath)
+	logger.Info("[Redhat] finished download Security Data API for product=%s, saved=%s", product, localPath)
+
 	return localPath, nil
 }
 
 // Fetch 实现 Fetcher 接口：
-//  1. 当 SkipDownloads=false 时，先执行 DownloadLatest；
-//  2. 然后遍历 LocalDir 下所有 *.tar.zst 文件，以 RawAdvisory 返回本地文件路径。
+//  1. 当 SkipDownloads=false 时，依次对配置的 Products 调用 Security Data API 下载 JSON；
+//  2. 然后遍历 LocalDir 下符合命名模式的 JSON 文件，以 RawAdvisory 返回本地文件路径，
+//     实际解析由 RedhatParser 负责。
 func (f *RedhatFetcher) Fetch(ctx context.Context) ([]RawAdvisory, error) {
 	if !f.Options.SkipDownloads {
-		if _, err := f.DownloadLatest(ctx); err != nil {
-			return nil, err
+		if len(f.Products) == 0 {
+			// 默认至少拉取一个通用产品，避免配置为空导致无任何数据。
+			f.Products = []string{"rhel-8"}
+		}
+
+		for _, product := range f.Products {
+			product = strings.TrimSpace(product)
+			if product == "" {
+				continue
+			}
+
+			if _, err := f.downloadForProduct(ctx, product); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -264,23 +275,43 @@ func (f *RedhatFetcher) Fetch(ctx context.Context) ([]RawAdvisory, error) {
 		return nil, fmt.Errorf("redhat fetch: LocalDir is empty")
 	}
 
-	pattern := filepath.Join(f.LocalDir, "*.tar.zst")
-	paths, err := filepath.Glob(pattern)
-	if err != nil {
-		return nil, fmt.Errorf("redhat fetch: glob %s: %w", pattern, err)
+	year := f.SinceYear
+
+	var patterns []string
+	if year <= 0 {
+		// 全量模式：使用不带 since 的文件
+		patterns = append(patterns, filepath.Join(f.LocalDir, "redhat-*-cve.json"))
+	} else {
+		// 按年份模式：仅使用带 since-year 的文件
+		patterns = append(patterns, filepath.Join(f.LocalDir, fmt.Sprintf("redhat-*-since-%d-cve.json", year)))
 	}
+
+	var paths []string
+	for _, pattern := range patterns {
+		ps, err := filepath.Glob(pattern)
+		if err != nil {
+			return nil, fmt.Errorf("redhat fetch: glob %s: %w", pattern, err)
+		}
+		paths = append(paths, ps...)
+	}
+
 	if len(paths) == 0 {
 		return nil, nil
 	}
 
 	var advs []RawAdvisory
 	for _, p := range paths {
+		meta := map[string]string{
+			"file_path": p,
+		}
+		if year > 0 {
+			meta["since_year"] = strconv.Itoa(year)
+		}
+
 		advs = append(advs, RawAdvisory{
-			Source:  common.VulnSourceRedhat,
-			Payload: nil,
-			Metadata: map[string]string{
-				"file_path": p,
-			},
+			Source:   common.VulnSourceRedhat,
+			Payload:  nil,
+			Metadata: meta,
 		})
 	}
 
