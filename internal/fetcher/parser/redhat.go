@@ -295,12 +295,46 @@ func (p *RedhatParser) buildAPsFromCVEDoc(cveID string, doc *redhatCVEDocument) 
 			continue
 		}
 
+		baseName := pkgName
+		versionConstraint := "*"
+
+		parts := strings.Split(pkgName, "-")
+		if len(parts) >= 2 {
+			// 从第二段开始找“版本起点”
+			pivot := -1
+			for i := 1; i < len(parts); i++ {
+				seg := parts[i]
+				if seg == "" {
+					continue
+				}
+				if strings.Contains(seg, ":") { // 带 epoch
+					pivot = i
+					break
+				}
+				if seg[0] >= '0' && seg[0] <= '9' { // 以数字开头，视为版本段
+					pivot = i
+					break
+				}
+			}
+
+			if pivot > 0 { // 至少保留第一段作为包名的一部分
+				// 为了兼容 java-1.7.0-openjdk 这种包名，允许多段包名：
+				// 规则：如果 pivot >= 2，则包名可以由多段组成
+				if pivot >= 2 {
+					baseName = strings.Join(parts[:pivot], "-")
+				} else {
+					baseName = parts[0]
+				}
+				versionConstraint = strings.Join(parts[pivot:], "-")
+			}
+		}
+
 		ap := vulndb.AffectedPackage{
 			VulnID:            cveID,
-			PackageName:       pkgName,
+			PackageName:       baseName,
 			Ecosystem:         string(common.VulnSourceRedhat),
 			OSFamily:          common.OSRedhat,
-			VersionConstraint: "*",
+			VersionConstraint: versionConstraint,
 		}
 
 		result = append(result, ap)
