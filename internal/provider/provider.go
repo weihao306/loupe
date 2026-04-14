@@ -20,15 +20,19 @@ type ImageProvider interface {
 }
 
 type Args struct {
-	TarPath string
+	TarPath      string
+	ImageRef     string
+	DockerSocket string
 }
 
 func NewImageProvider(iType string, args Args) (ImageProvider, error) {
 	switch iType {
 	case common.ImageSourceTypeTar:
 		return NewTarProvider(args)
+	case common.ImageSourceTypeDocker:
+		return NewDockerSockProvider(args)
 	default:
-		return nil, fmt.Errorf("unsupport input type")
+		return nil, fmt.Errorf("unsupported input type")
 	}
 }
 

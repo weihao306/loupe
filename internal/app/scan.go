@@ -14,10 +14,14 @@ import (
 )
 
 type ScanRequest struct {
-	DBPath          string
 	ImageTarFile    string
+	DBPath          string
 	ReportFormat    string
 	ImageSourceType string
+
+	// 基于 docker.sock 的镜像来源参数
+	ImageRef     string
+	DockerSocket string
 }
 
 type ScanService struct {
@@ -42,11 +46,13 @@ func (s *ScanService) Scan(req *ScanRequest) error {
 		s.db = db
 	}
 
-	logger.DebugCtx(ctx, "scan start", "image_tar", req.ImageTarFile, "image_source_type", req.ImageSourceType)
-
-	img, err := provider.NewImageProvider(req.ImageSourceType, provider.Args{TarPath: req.ImageTarFile})
+	img, err := provider.NewImageProvider(req.ImageSourceType, provider.Args{
+		TarPath:      req.ImageTarFile,
+		ImageRef:     req.ImageRef,
+		DockerSocket: req.DockerSocket,
+	})
 	if err != nil {
-		return fmt.Errorf("failed to read image: %w", err)
+		return err
 	}
 	logger.DebugCtx(ctx, "image provider created")
 

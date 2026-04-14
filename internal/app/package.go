@@ -13,19 +13,26 @@ type PackagesRequest struct {
 	ImageSourceType string
 	ImageTarFile    string
 	ReportFormat    string
+
+	// 基于 docker.sock 的镜像来源参数
+	ImageRef     string
+	DockerSocket string
 }
 
-type PackagesService struct {
-}
+type PackagesService struct{}
 
 func NewPackagesService() *PackagesService {
 	return &PackagesService{}
 }
 
 func (s *PackagesService) Run(req *PackagesRequest) error {
-	img, err := provider.NewImageProvider(req.ImageSourceType, provider.Args{TarPath: req.ImageTarFile})
+	img, err := provider.NewImageProvider(req.ImageSourceType, provider.Args{
+		TarPath:      req.ImageTarFile,
+		ImageRef:     req.ImageRef,
+		DockerSocket: req.DockerSocket,
+	})
 	if err != nil {
-		return fmt.Errorf("failed to read image: %w", err)
+		return err
 	}
 
 	fsView, err := extract.NewFsView(req.ImageSourceType, extract.Args{ImageProvider: img})
