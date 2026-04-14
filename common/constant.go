@@ -14,6 +14,10 @@ const (
 	OSAlpine  = "alpine"
 	OSDebian  = "debian"
 	OSUbuntu  = "ubuntu"
+	OSRedhat  = "rhel"      // Red Hat Enterprise Linux
+	OSCentOS  = "centos"    // CentOS / CentOS Stream
+	OSRocky   = "rocky"     // Rocky Linux
+	OSAlma    = "almalinux" // AlmaLinux
 )
 
 const (

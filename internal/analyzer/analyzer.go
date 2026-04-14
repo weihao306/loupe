@@ -33,6 +33,12 @@ func NewAnalyzerFactory(osInfo *OSResult, fs extract.FSView) (PackageAnalyzer, e
 			return nil, fmt.Errorf("failed to create ubuntu analyzer: %w", err)
 		}
 		return analyzer, nil
+	case common.OSRedhat, common.OSCentOS, common.OSRocky, common.OSAlma:
+		analyzer, err := NewRedHatAnalyzer(fs)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create redhat analyzer: %w", err)
+		}
+		return analyzer, nil
 	default:
 		return nil, fmt.Errorf("unsupported os family: %v", osInfo.ID)
 	}
