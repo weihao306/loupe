@@ -58,8 +58,6 @@ func NewFetcher(vulnSource string, options Options, db *vulndb.DB) (Fetcher, err
 		return NewDebianFetcher(options, db), nil
 	case common.VulnSourceUbuntu:
 		return NewUbuntuFetcher(options, db), nil
-	case common.VulnSourceRedhat:
-		return NewRedhatFetcher(options, db), nil
 	default:
 		return nil, fmt.Errorf("unsupported vuln source: %s", vulnSource)
 	}

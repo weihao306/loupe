@@ -31,5 +31,4 @@ const (
 	VulnSourceOSV    = "osv"
 	VulnSourceDebian = "debian"
 	VulnSourceUbuntu = "ubuntu"
-	VulnSourceRedhat = "redhat"
 )
