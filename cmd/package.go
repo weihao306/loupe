@@ -53,7 +53,7 @@ human‑readable table or as JSON for further processing.`,
 	osPkgCmd.Flags().StringVarP(&imageTarFile, "input", "i", "", "path to local OCI image tar files")
 	osPkgCmd.Flags().StringVarP(&reportFormat, "output", "o", "table", "output format: table or json")
 	osPkgCmd.Flags().StringVarP(&imageSourceType, "image-source", "s", common.ImageSourceTypeTar, "image source type: tar or docker")
-	osPkgCmd.Flags().StringVarP(&imageRef, "image-ref", "i", "", "image reference for docker source, e.g. nginx:latest or nginx@sha256:...")
+	osPkgCmd.Flags().StringVarP(&imageRef, "image-ref", "r", "", "image reference for docker source, e.g. nginx:latest or nginx@sha256:...")
 	osPkgCmd.Flags().StringVar(&dockerSocketPath, "docker-socket", "/var/run/docker.sock", "path to docker.sock for docker image source")
 
 	return osPkgCmd

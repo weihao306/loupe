@@ -55,7 +55,11 @@ func NewFsView(iType string, args Args) (FSView, error) {
 	switch iType {
 	case common.ImageSourceTypeTar:
 		return NewTarFsView(args.ImageProvider)
+	case common.ImageSourceTypeDocker:
+		// docker 模式下，已经通过 provider 层把镜像抽象成相同的 ImageProvider 接口
+		// 这里直接复用 TarFsView 的逻辑即可
+		return NewTarFsView(args.ImageProvider)
 	default:
-		return nil, fmt.Errorf("unsupport image source type")
+		return nil, fmt.Errorf("unsupported image source type: %s", iType)
 	}
 }
