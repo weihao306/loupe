@@ -19,12 +19,10 @@ jobs:
           apt-get update
           apt-get install -y wget git ca-certificates build-essential golang-go curl
 
-      - name: Show Go version
-        run: |
-          go version
-
       - name: Build and Test
         run: |
+          go env -w GO111MODULE=on
+          go env -w GOPROXY=https://goproxy.cn,direct
           set -e
           mkdir dist
           go vet ./...
@@ -32,7 +30,7 @@ jobs:
           # 假设 main.go 输出二进制名为 loupe
           GOOS=linux GOARCH=amd64 go build -o dist/loupe-linux-amd64 
           GOOS=linux GOARCH=arm64 go build -o dist/loupe-linux-arm64 
-
+          
       - name: Upload Gitea Packages
         if: ${{ gitea.ref_type == 'tag' }}
         env:
