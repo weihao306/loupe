@@ -7,7 +7,7 @@ on:
 
 jobs:
   loupe:
-    runs-on: [ubuntu-x86_64]
+    runs-on: [opensuse-x86_64]
 
     steps:
       - name: Check out repository code
@@ -16,8 +16,8 @@ jobs:
       - name: Install Go toolchain and deps
         run: |
           set -e
-          apt-get update
-          apt-get install -y wget git ca-certificates build-essential golang-go curl
+          zypper --non-interactive refresh
+          zypper --non-interactive install -y wget git ca-certificates gcc go curl
 
       - name: Build and Test
         run: |
