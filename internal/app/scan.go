@@ -22,6 +22,7 @@ type ScanRequest struct {
 	// 基于 docker.sock 的镜像来源参数
 	ImageRef     string
 	DockerSocket string
+	RunMode      string
 }
 
 type ScanService struct {
@@ -50,6 +51,7 @@ func (s *ScanService) Scan(req *ScanRequest) error {
 		TarPath:  req.ImageTarFile,
 		ImageRef: req.ImageRef,
 		Socket:   req.DockerSocket,
+		RunMode:  req.RunMode,
 	})
 	if err != nil {
 		return err
@@ -85,12 +87,12 @@ func (s *ScanService) Scan(req *ScanRequest) error {
 	logger.InfoCtx(ctx, "vulnerabilities matched", "count", len(vulns))
 
 	logger.DebugCtx(ctx, "new reporter", "format", req.ReportFormat)
-	report, err := report.NewReporter(req.ReportFormat, report.Args{Inv: inv, Vulns: vulns})
+	rpt, err := report.NewReporter(req.ReportFormat, report.Args{Inv: inv, Vulns: vulns})
 	if err != nil {
 		return err
 	}
 	logger.DebugCtx(ctx, "start render vuln report")
-	if err := report.VulnRender(os.Stdout); err != nil {
+	if err := rpt.VulnRender(os.Stdout); err != nil {
 		return fmt.Errorf("render vuln report failed: %w", err)
 	}
 	logger.DebugCtx(ctx, "render vuln report done")

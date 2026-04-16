@@ -47,11 +47,11 @@ func (s *PackagesService) Run(req *PackagesRequest) error {
 	if err != nil {
 		return err
 	}
-	report, err := report.NewReporter(req.ReportFormat, report.Args{Inv: inv})
+	rpt, err := report.NewReporter(req.ReportFormat, report.Args{Inv: inv})
 	if err != nil {
 		return err
 	}
-	if err := report.InvRender(os.Stdout); err != nil {
+	if err := rpt.InvRender(os.Stdout); err != nil {
 		return fmt.Errorf("render inventory report failed: %w", err)
 	}
 

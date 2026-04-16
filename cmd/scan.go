@@ -9,6 +9,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
+var scanDockerMode string
+
 func scanCmd() *cobra.Command {
 	scanCmd := &cobra.Command{
 		Use:   "scan [flags]",
@@ -24,7 +26,7 @@ For tar mode (default):
    - specify local image tar with -i, --input
 
 For docker mode:
-   - set --image-source=docker
+   - set --source=docker
    - specify image reference with --image (e.g. nginx:latest or nginx@sha256:...)
    - optionally override docker.sock path with --socket
 
@@ -34,10 +36,12 @@ further processing.`,
 			// 根据 imageSourceType 分支处理不同镜像来源
 			switch imageSource {
 			case "", common.ImageSourceTypeTar:
+				// 默认或显式指定 tar 模式，要求输入 tar 文件
 				if imageTarFile == "" {
 					return fmt.Errorf("input tar file is required, please specify with -i or --input")
 				}
 			case common.ImageSourceTypeDocker:
+				// docker.sock 模式，要求 image 引用
 				if imageRef == "" {
 					return fmt.Errorf("image is required for docker source, please specify with --image")
 				}
@@ -52,6 +56,7 @@ further processing.`,
 				ImageSourceType: imageSourceTypeOrDefault(),
 				ImageRef:        imageRef,
 				DockerSocket:    runtimeSocket,
+				RunMode:         scanDockerMode,
 			}
 			scanService := app.NewScanService()
 			if err := scanService.Scan(req); err != nil {
@@ -69,7 +74,8 @@ further processing.`,
 	// 新增镜像来源相关参数（与 package 命令保持对齐）
 	scanCmd.Flags().StringVarP(&imageSource, "source", "s", common.ImageSourceTypeTar, "image source type: tar (local tar file) or docker (local docker image via docker.sock)")
 	scanCmd.Flags().StringVarP(&imageRef, "image", "I", "", "image reference for docker source, e.g. nginx:latest or nginx@sha256:...")
-	scanCmd.Flags().StringVar(&runtimeSocket, "socket", "", "path to docker.sock for docker image source (default: /var/run/docker.sock)")
+	scanCmd.Flags().StringVar(&runtimeSocket, "socket", "", "path to docker.sock for docker image source (optional, e.g. /var/run/docker.sock)")
+	scanCmd.Flags().StringVar(&scanDockerMode, "docker-mode", "tar", "docker image parse mode when using --source=docker: tar (export to temp tar then parse) or direct (parse via Docker API without temp tar, not recommended for very large images due to high memory usage)")
 
 	return scanCmd
 }

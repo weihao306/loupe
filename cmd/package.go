@@ -9,7 +9,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var dockerMode string
+var pkgDockerMode string
 
 func pkg() *cobra.Command {
 	osPkgCmd := &cobra.Command{
@@ -26,8 +26,8 @@ For tar mode (default):
 	 - specify local image tar with -i, --input
 
 For docker mode:
-	 - set --image-source=docker
-	 - specify image reference with --image-ref (e.g. nginx:latest or nginx@sha256:...)
+	 - set --source=docker
+	 - specify image reference with --image (e.g. nginx:latest or nginx@sha256:...)
 	 - optionally override docker.sock path with --socket
 	 - optionally choose docker parse mode via --run-mode ("tar" or "direct")
 
@@ -57,7 +57,7 @@ further processing.`,
 				ImageSourceType: imageSourceTypeOrDefault(),
 				ImageRef:        imageRef,
 				RuntimeSocket:   runtimeSocket,
-				RunMode:         dockerMode,
+				RunMode:         pkgDockerMode,
 			}
 			if err := packages.Run(req); err != nil {
 				fmt.Fprintf(os.Stderr, "packages command failed: %v\n", err)
@@ -72,8 +72,8 @@ further processing.`,
 	osPkgCmd.Flags().StringVarP(&reportFormat, "output", "o", "table", "output format: table or json")
 	osPkgCmd.Flags().StringVarP(&imageSource, "source", "s", common.ImageSourceTypeTar, "image source type: tar (local tar file) or docker (local docker image via docker.sock)")
 	osPkgCmd.Flags().StringVarP(&imageRef, "image", "I", "", "image reference for docker source, e.g. nginx:latest or nginx@sha256:...")
-	osPkgCmd.Flags().StringVar(&runtimeSocket, "socket", "", "path to docker.sock for docker image source (default: /var/run/docker.sock)")
-	osPkgCmd.Flags().StringVar(&dockerMode, "docker-mode", "tar", "docker image parse mode when using --image-source=docker: tar (export to temp tar then parse) or direct (parse via Docker API without temp tar, not recommended for very large images due to high memory usage)")
+	osPkgCmd.Flags().StringVar(&runtimeSocket, "socket", "", "path to docker.sock for docker image source (optional, e.g. /var/run/docker.sock)")
+	osPkgCmd.Flags().StringVar(&pkgDockerMode, "docker-mode", "tar", "docker image parse mode when using --source=docker: tar (export to temp tar then parse) or direct (parse via Docker API without temp tar, not recommended for very large images due to high memory usage)")
 
 	return osPkgCmd
 }
