@@ -47,9 +47,9 @@ func (s *ScanService) Scan(req *ScanRequest) error {
 	}
 
 	img, err := provider.NewImageProvider(req.ImageSourceType, provider.Args{
-		TarPath:      req.ImageTarFile,
-		ImageRef:     req.ImageRef,
-		DockerSocket: req.DockerSocket,
+		TarPath:  req.ImageTarFile,
+		ImageRef: req.ImageRef,
+		Socket:   req.DockerSocket,
 	})
 	if err != nil {
 		return err

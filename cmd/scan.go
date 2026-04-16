@@ -12,20 +12,37 @@ import (
 func scanCmd() *cobra.Command {
 	scanCmd := &cobra.Command{
 		Use:   "scan [flags]",
-		Short: "Analyze an OCI image tarball and report vulnerability",
+		Short: "Analyze an image (tar file or local docker image) and report vulnerability",
+		Long: `scan analyzes container images from different sources and reports
+vulnerabilities found in the image layers.
+
+Supported image sources:
+   - tar:    analyze a local OCI image tar file (saved by tools like "docker save")
+   - docker: analyze an image managed by the local Docker daemon via docker.sock
+
+For tar mode (default):
+   - specify local image tar with -i, --input
+
+For docker mode:
+   - set --image-source=docker
+   - specify image reference with --image (e.g. nginx:latest or nginx@sha256:...)
+   - optionally override docker.sock path with --socket
+
+The analysis result can be rendered as a human‑readable table or as JSON for
+further processing.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// 根据 imageSourceType 分支处理不同镜像来源
-			switch imageSourceType {
+			switch imageSource {
 			case "", common.ImageSourceTypeTar:
 				if imageTarFile == "" {
 					return fmt.Errorf("input tar file is required, please specify with -i or --input")
 				}
 			case common.ImageSourceTypeDocker:
 				if imageRef == "" {
-					return fmt.Errorf("image ref is required for docker source, please specify with --image-ref")
+					return fmt.Errorf("image is required for docker source, please specify with --image")
 				}
 			default:
-				return fmt.Errorf("unsupported image source type: %s (supported: tar, docker)", imageSourceType)
+				return fmt.Errorf("unsupported image source type: %s (supported: tar, docker)", imageSource)
 			}
 
 			req := &app.ScanRequest{
@@ -34,7 +51,7 @@ func scanCmd() *cobra.Command {
 				ReportFormat:    reportFormat,
 				ImageSourceType: imageSourceTypeOrDefault(),
 				ImageRef:        imageRef,
-				DockerSocket:    dockerSocketPath,
+				DockerSocket:    runtimeSocket,
 			}
 			scanService := app.NewScanService()
 			if err := scanService.Scan(req); err != nil {
@@ -46,13 +63,13 @@ func scanCmd() *cobra.Command {
 		},
 	}
 	// 输入/输出与数据库路径
-	scanCmd.Flags().StringVarP(&imageTarFile, "input", "i", "", "path to local OCI image tar files")
+	scanCmd.Flags().StringVarP(&imageTarFile, "input", "i", "", "path to local OCI/OCI-like image tar file")
 	scanCmd.Flags().StringVarP(&reportFormat, "output", "o", "table", "output format: table or json")
 	scanCmd.Flags().StringVarP(&dbPath, "database", "d", "vuln.db", "path to SQLite file used to store vulnerability data")
-	// 新增镜像来源相关参数
-	scanCmd.Flags().StringVar(&imageSourceType, "image-source", common.ImageSourceTypeTar, "image source type: tar or docker")
-	scanCmd.Flags().StringVar(&imageRef, "image-ref", "", "image reference for docker source, e.g. nginx:latest or nginx@sha256:...")
-	scanCmd.Flags().StringVar(&dockerSocketPath, "docker-socket", "/var/run/docker.sock", "path to docker.sock for docker image source")
+	// 新增镜像来源相关参数（与 package 命令保持对齐）
+	scanCmd.Flags().StringVarP(&imageSource, "source", "s", common.ImageSourceTypeTar, "image source type: tar (local tar file) or docker (local docker image via docker.sock)")
+	scanCmd.Flags().StringVarP(&imageRef, "image", "I", "", "image reference for docker source, e.g. nginx:latest or nginx@sha256:...")
+	scanCmd.Flags().StringVar(&runtimeSocket, "socket", "", "path to docker.sock for docker image source (default: /var/run/docker.sock)")
 
 	return scanCmd
 }

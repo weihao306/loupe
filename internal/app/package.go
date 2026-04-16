@@ -15,8 +15,9 @@ type PackagesRequest struct {
 	ReportFormat    string
 
 	// 基于 docker.sock 的镜像来源参数
-	ImageRef     string
-	DockerSocket string
+	ImageRef      string
+	RuntimeSocket string
+	RunMode       string // "tar"（默认）或 "direct"，用于区分 docker.sock 解析模式
 }
 
 type PackagesService struct{}
@@ -27,9 +28,10 @@ func NewPackagesService() *PackagesService {
 
 func (s *PackagesService) Run(req *PackagesRequest) error {
 	img, err := provider.NewImageProvider(req.ImageSourceType, provider.Args{
-		TarPath:      req.ImageTarFile,
-		ImageRef:     req.ImageRef,
-		DockerSocket: req.DockerSocket,
+		TarPath:  req.ImageTarFile,
+		ImageRef: req.ImageRef,
+		Socket:   req.RuntimeSocket,
+		RunMode:  req.RunMode,
 	})
 	if err != nil {
 		return err

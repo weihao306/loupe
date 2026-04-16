@@ -15,17 +15,17 @@ var (
 		Long:  `Loupe is a static analysis toolkit for container images.`,
 	}
 	// Global flags shared by subcommands
-	imageTarFile     string // 输入的 OCI 镜像 tar 文件路径（本地文件系统）
-	reportFormat     string // 软件包清单输出格式（json/table）
-	imageSourceType  string // 镜像来源类型：tar 或 docker
-	imageRef         string // docker 镜像引用：image:tag 或 image@digest
-	dockerSocketPath string // docker.sock 路径
+	imageTarFile  string // 输入的 OCI 镜像 tar 文件路径（本地文件系统）
+	reportFormat  string // 软件包清单输出格式（json/table）
+	imageSource   string // 镜像来源类型：tar 或 docker
+	imageRef      string // 镜像引用：image:tag 或 image@digest
+	runtimeSocket string // docker.sock/containerd.sock 路径
 
 	// 全局 debug 开关（通过 flag 控制）
 	debug bool
 )
 
-const versions = "0.4.0"
+const versions = "0.5.0"
 
 func Execute() error {
 	// 根命令统一处理 logger 初始化（含 --debug 开关）

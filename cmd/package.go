@@ -9,28 +9,45 @@ import (
 	"github.com/spf13/cobra"
 )
 
+var dockerMode string
+
 func pkg() *cobra.Command {
 	osPkgCmd := &cobra.Command{
 		Use:   "package [flags]",
-		Short: "Analyze an OCI image tarball and list installed OS packages",
-		Long: `packages analyzes a local OCI image tar file and outputs
-structured OS and installed package information. The result can be rendered as a
-human‑readable table or as JSON for further processing.`,
+		Short: "Analyze an image (tar file or local docker image) and list installed OS packages",
+		Long: `package analyzes container images from different sources and outputs
+structured OS and installed package information.
+
+Supported image sources:
+	 - tar:    analyze a local OCI image tar file (saved by tools like "docker save")
+	 - docker: analyze an image managed by the local Docker daemon via docker.sock
+
+For tar mode (default):
+	 - specify local image tar with -i, --input
+
+For docker mode:
+	 - set --image-source=docker
+	 - specify image reference with --image-ref (e.g. nginx:latest or nginx@sha256:...)
+	 - optionally override docker.sock path with --socket
+	 - optionally choose docker parse mode via --run-mode ("tar" or "direct")
+
+The analysis result can be rendered as a human‑readable table or as JSON for
+further processing.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// 根据 imageSourceType 分支处理不同镜像来源
-			switch imageSourceType {
+			switch imageSource {
 			case "", common.ImageSourceTypeTar:
 				// 默认或显式指定 tar 模式，要求输入 tar 文件
 				if imageTarFile == "" {
 					return fmt.Errorf("input tar file is required, please specify with -i or --input")
 				}
 			case common.ImageSourceTypeDocker:
-				// docker.sock 模式，要求 imageRef
+				// docker.sock 模式，要求 image 引用
 				if imageRef == "" {
-					return fmt.Errorf("image ref is required for docker source, please specify with --image-ref")
+					return fmt.Errorf("image is required for docker source, please specify with --image")
 				}
 			default:
-				return fmt.Errorf("unsupported image source type: %s (supported: tar, docker)", imageSourceType)
+				return fmt.Errorf("unsupported image source type: %s (supported: tar, docker)", imageSource)
 			}
 
 			packages := app.NewPackagesService()
@@ -39,7 +56,8 @@ human‑readable table or as JSON for further processing.`,
 				ReportFormat:    reportFormat,
 				ImageSourceType: imageSourceTypeOrDefault(),
 				ImageRef:        imageRef,
-				DockerSocket:    dockerSocketPath,
+				RuntimeSocket:   runtimeSocket,
+				RunMode:         dockerMode,
 			}
 			if err := packages.Run(req); err != nil {
 				fmt.Fprintf(os.Stderr, "packages command failed: %v\n", err)
@@ -50,19 +68,20 @@ human‑readable table or as JSON for further processing.`,
 		},
 	}
 
-	osPkgCmd.Flags().StringVarP(&imageTarFile, "input", "i", "", "path to local OCI image tar files")
+	osPkgCmd.Flags().StringVarP(&imageTarFile, "input", "i", "", "path to local OCI/OCI-like image tar file")
 	osPkgCmd.Flags().StringVarP(&reportFormat, "output", "o", "table", "output format: table or json")
-	osPkgCmd.Flags().StringVarP(&imageSourceType, "image-source", "s", common.ImageSourceTypeTar, "image source type: tar or docker")
-	osPkgCmd.Flags().StringVarP(&imageRef, "image-ref", "r", "", "image reference for docker source, e.g. nginx:latest or nginx@sha256:...")
-	osPkgCmd.Flags().StringVar(&dockerSocketPath, "docker-socket", "/var/run/docker.sock", "path to docker.sock for docker image source")
+	osPkgCmd.Flags().StringVarP(&imageSource, "source", "s", common.ImageSourceTypeTar, "image source type: tar (local tar file) or docker (local docker image via docker.sock)")
+	osPkgCmd.Flags().StringVarP(&imageRef, "image", "I", "", "image reference for docker source, e.g. nginx:latest or nginx@sha256:...")
+	osPkgCmd.Flags().StringVar(&runtimeSocket, "socket", "", "path to docker.sock for docker image source (default: /var/run/docker.sock)")
+	osPkgCmd.Flags().StringVar(&dockerMode, "docker-mode", "tar", "docker image parse mode when using --image-source=docker: tar (export to temp tar then parse) or direct (parse via Docker API without temp tar, not recommended for very large images due to high memory usage)")
 
 	return osPkgCmd
 }
 
 // imageSourceTypeOrDefault 返回有效的镜像来源类型，默认使用 tar。
 func imageSourceTypeOrDefault() string {
-	if imageSourceType == "" {
+	if imageSource == "" {
 		return common.ImageSourceTypeTar
 	}
-	return imageSourceType
+	return imageSource
 }

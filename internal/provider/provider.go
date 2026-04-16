@@ -20,9 +20,10 @@ type ImageProvider interface {
 }
 
 type Args struct {
-	TarPath      string
-	ImageRef     string
-	DockerSocket string
+	TarPath  string
+	ImageRef string
+	Socket   string
+	RunMode  string // "tar"（默认，落盘再解析）或 "direct"（直接通过 docker API 按层解析）
 }
 
 func NewImageProvider(iType string, args Args) (ImageProvider, error) {
@@ -30,7 +31,7 @@ func NewImageProvider(iType string, args Args) (ImageProvider, error) {
 	case common.ImageSourceTypeTar:
 		return NewTarProvider(args)
 	case common.ImageSourceTypeDocker:
-		return NewDockerSockProvider(args)
+		return NewDockerProvider(args)
 	default:
 		return nil, fmt.Errorf("unsupported input type")
 	}
