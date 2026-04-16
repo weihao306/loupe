@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"loupe/common"
 	"loupe/internal/logger"
 	"strings"
 
@@ -25,8 +26,6 @@ var (
 	debug bool
 )
 
-const versions = "0.5.1"
-
 func Execute() error {
 	// 根命令统一处理 logger 初始化（含 --debug 开关）
 	rootCmd.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
@@ -48,7 +47,7 @@ func Execute() error {
 		Short: "Print version information and quit",
 		Args:  NoArgs,
 		Run: func(cmd *cobra.Command, args []string) {
-			fmt.Println(versions)
+			fmt.Println(common.Version)
 		},
 	}
 
