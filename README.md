@@ -2,28 +2,28 @@
 
 ## 介绍
 
-`loupe` 是一个面向离线场景的容器镜像漏洞扫描工具，围绕以下目标设计：
+`loupe` 是一个面向离线场景的容器镜像漏洞扫描与软件清单分析工具，围绕以下目标设计：
 
-- 将本地 OCI 镜像（tar 文件）中的 OS 与已安装软件包解析为统一的软件清单（inventory）；
+- 将本地 OCI 镜像（tar 文件）或本地 Docker 镜像中的 OS 与已安装软件包解析为统一的软件清单（inventory）；
 - 从公开漏洞源拉取数据，落库本地 SQLite 漏洞数据库（vulndb）；
 - 在 inventory 与 vulndb 之间完成漏洞匹配，并以 JSON/表格形式输出可审计的报告。
 
 ## 项目结构
 
 ```text
-cmd/                        # CLI 入口（loupe package / scan / vulndb 等子命令）
+cmd/                        # CLI 入口（loupe、package / scan / vulndb 等子命令）
 internal/app/               # 应用编排层：封装 PackagesService / ScanService / VulnDBService
-internal/provider/          # 镜像 provider：本地 tar 解析、镜像层访问
+internal/provider/          # 镜像 provider：本地 tar 或 docker 镜像解析、镜像层访问
 internal/extract/           # 层合成与文件提取（FS 视图构建）
 internal/analyzer/          # OS + 包管理器分析器（Alpine apk、Debian/Ubuntu dpkg 等）
 internal/inventory/         # 统一 OS / Package / Inventory 模型与构建逻辑
 internal/vulndb/            # 漏洞数据库模型、SQLite schema 与查询接口
-internal/fetcher/           # 漏洞数据源 fetcher 与 parser（NVD、Alpine、Debian 等）
+internal/fetcher/           # 漏洞数据源 fetcher 与 parser（NVD、Alpine、Debian、Ubuntu 等）
 internal/matcher/           # inventory 与 vulndb 之间的漏洞匹配引擎
 internal/report/            # JSON / table 漏洞与软件清单报告渲染
 internal/logger/            # 日志封装
 internal/utils/             # 通用工具函数（文件、镜像处理等）
-common/                     # 常量与公共枚举（OS family、数据源标识等）
+common/                     # 常量与公共枚举（OS family、数据源标识、镜像来源类型等）
 ```
 
 更细致的阶段性设计与演进规划见：
@@ -33,13 +33,14 @@ common/                     # 常量与公共枚举（OS family、数据源标�
 - [`docs/milestone/phase-2.md`](docs/milestone/phase-2.md:1)
 - [`docs/milestone/phase-3.md`](docs/milestone/phase-3.md:1)
 - [`docs/milestone/phase-4.md`](docs/milestone/phase-4.md:1)
+- [`docs/milestone/phase-5.md`](docs/milestone/phase-5.md:1)
 
 ## 核心能力与特性
 
 ### 软件清单（SBOM-like 清单）
 
-- 从本地 OCI 镜像 tar 中解析：
-  - OS family / name / version（Alpine / Debian / Ubuntu 等）；
+- 从本地 OCI 镜像 tar 或本地 Docker 镜像中解析：
+  - OS family / name / version（Alpine / Debian / Ubuntu / RedHat 系等）；
   - 已安装包列表：包名、版本、架构、来源仓库等；
 - 输出统一的 `Inventory` 模型，方便与外部系统对接或做资产盘点。
 
@@ -51,6 +52,7 @@ common/                     # 常量与公共枚举（OS family、数据源标�
   - NVD CVE 数据；
   - Alpine 相关安全数据源；
   - Debian security-tracker；
+  - Ubuntu OVAL 数据源；
   - 以及项目逐步扩展接入的其他源（详见 milestone 文档与代码）；
 - 将不同源的数据清洗为统一的 `Vulnerability` / `AffectedPackage` 模型，存储在本地 SQLite（`vuln.db`）中；
 - 提供按包名 + 版本 + OS family/版本 的查询接口，为扫描阶段提供基础数据。
@@ -59,8 +61,8 @@ common/                     # 常量与公共枚举（OS family、数据源标�
 
 ### 漏洞扫描
 
-- 基于阶段 0/1/2/3/4 的能力，完成单个镜像的漏洞扫描闭环：
-  - 输入：本地 OCI 镜像 tar 与本地 SQLite 漏洞库；
+- 基于阶段 0/1/2/3/4/5 的能力，完成单个镜像的漏洞扫描闭环：
+  - 输入：本地 OCI 镜像 tar 或本地 Docker 镜像 + 本地 SQLite 漏洞库；
   - 处理：
     - 解析镜像 → 构建 inventory；
     - 针对每个包在 vulndb 中查询可能受影响的记录；
@@ -69,7 +71,7 @@ common/                     # 常量与公共枚举（OS family、数据源标�
     - JSON 格式：便于机器消费与 CI 集成；
     - table 格式：适合人工阅读与快速审查。
 
-对应命令：`loupe scan`（独立扫描命令）以及可选的 `loupe package --with-vuln` 组合模式（视实际代码实现）。
+对应命令：`loupe scan`（独立扫描命令）。
 
 ## 支持范围
 
@@ -77,11 +79,12 @@ common/                     # 常量与公共枚举（OS family、数据源标�
 
 - 支持：
   - 本地 OCI 镜像 tar 文件；
+  - 本地 Docker 镜像（通过 docker.sock 访问）；
   - 典型获取方式：
     - `docker pull alpine:3.18`
     - `docker save alpine:3.18 -o alpine.tar`
 - 暂不支持：
-  - 直接从远程 registry 拉取镜像（需要用户先导出 tar）。
+  - 直接从远程 registry 拉取镜像（需要用户先导出 tar，或由 Docker 本地已有镜像）。
 
 ### 支持的 OS 与包管理器
 
@@ -91,9 +94,11 @@ common/                     # 常量与公共枚举（OS family、数据源标�
   - Alpine
   - Debian
   - Ubuntu
+  - RedHat 系（在部分组件中已有初步支持）
 - 包管理器：
   - Alpine：apk
   - Debian/Ubuntu：dpkg（deb）
+  - RedHat 系：rpm（匹配器与分析器会逐步增强）
 
 不同发行版的支持程度以 `docs/milestone` 中各阶段说明为准，项目会按阶段逐步增强：
 
@@ -101,7 +106,8 @@ common/                     # 常量与公共枚举（OS family、数据源标�
 - 阶段 1：漏洞数据库与数据源；
 - 阶段 2：Alpine 漏洞扫描闭环；
 - 阶段 3：Debian 支持；
-- 阶段 4：Ubuntu 支持。
+- 阶段 4：Ubuntu 支持；
+- 阶段 5：RedHat 系支持与更多特性。
 
 ### 支持的数据源
 
@@ -110,15 +116,16 @@ common/                     # 常量与公共枚举（OS family、数据源标�
 - NVD：[`internal/fetcher/nvd.go`](internal/fetcher/nvd.go:1)
 - Alpine：[`internal/fetcher/alpine.go`](internal/fetcher/alpine.go:1)
 - Debian security-tracker：[`internal/fetcher/debian.go`](internal/fetcher/debian.go:1)
+- Ubuntu：[`internal/fetcher/ubuntu.go`](internal/fetcher/ubuntu.go:1)
 - 统一 fetcher 抽象与工厂：[`internal/fetcher/fetcher.go`](internal/fetcher/fetcher.go:1)
 
 ### 目前不支持的能力
 
 为了避免误解，当前版本暂不支持：
 
-- rpm / pacman / emerge 等其他包管理器；
+- pacman / emerge 等其他包管理器；
 - 语言级包管理器（pip、npm、maven 等）；
-- 在线实时扫描运行中容器（只针对离线镜像 tar）；
+- 在线实时扫描运行中容器（只针对离线镜像 tar 或本地 Docker 镜像）；
 - 策略引擎、风险评分、修复编排等高级能力；
 - 批量镜像扫描（当前以单镜像为单位）。
 
@@ -127,7 +134,8 @@ common/                     # 常量与公共枚举（OS family、数据源标�
 ### 环境要求
 
 - Go 版本：参考 [`go.mod`](go.mod:1) 中的 `go` 版本（推荐使用当前主流稳定版本，如 Go 1.21+）；
-- 操作系统：Linux / macOS（其他平台视 Go 支持情况而定）。
+- 操作系统：Linux / macOS（其他平台视 Go 支持情况而定）；
+- Docker：如果需要使用 Docker 镜像扫描能力，需要本地 Docker 环境并具备访问 docker.sock 的权限。
 
 ### 从源码编译
 
@@ -160,13 +168,19 @@ common/                     # 常量与公共枚举（OS family、数据源标�
 
 ## 快速上手
 
-### 1. 准备镜像 tar
+### 1. 准备镜像
 
 以 Alpine 为例：
 
 ```bash
+# 方式一：通过 tar 文件
+
 docker pull alpine:3.18
 docker save alpine:3.18 -o alpine.tar
+
+# 方式二：直接使用本地 Docker 镜像（无需导出 tar）
+
+docker pull alpine:3.18
 ```
 
 ### 2. 初始化漏洞数据库
@@ -186,7 +200,7 @@ docker save alpine:3.18 -o alpine.tar
 
 ### 3. 对镜像执行漏洞扫描
 
-使用独立的 `scan` 命令：
+#### 3.1 使用镜像 tar
 
 ```bash
 ./loupe scan \
@@ -207,11 +221,29 @@ docker save alpine:3.18 -o alpine.tar
 ./loupe scan -i alpine.tar -d vuln.db -o json > report.json
 ```
 
-输出 JSON 可以进一步接入 CI、可视化平台或自定义分析脚本。
+#### 3.2 使用本地 Docker 镜像
+
+`scan` 支持直接从本地 Docker 守护进程读取镜像（无需事先导出 tar）：
+
+```bash
+./loupe scan \
+  --source docker \
+  --image alpine:3.18 \
+  --socket /var/run/docker.sock \
+  -d vuln.db \
+  -o table
+```
+
+- `--source`：镜像来源类型，`tar`（默认）或 `docker`；
+- `--image`：Docker 镜像引用，例如 `nginx:latest` 或 `nginx@sha256:...`；
+- `--socket`：Docker 守护进程 Unix socket 路径（默认通常为 `/var/run/docker.sock`）；
+- `--docker-mode`：Docker 镜像解析模式，`tar` 或 `direct`（见下文）。
 
 ### 4. 仅生成软件清单（不做漏洞匹配）
 
-如果仅希望获得镜像的软件清单（OS + 包），可以使用 `package` 子命令：
+如果仅希望获得镜像的软件清单（OS + 包），可以使用 `package` 子命令。
+
+#### 4.1 使用镜像 tar
 
 ```bash
 ./loupe package -i alpine.tar -o table
@@ -223,7 +255,31 @@ docker save alpine:3.18 -o alpine.tar
 ./loupe package -i alpine.tar -o json > inventory.json
 ```
 
+#### 4.2 使用本地 Docker 镜像
+
+```bash
+./loupe package \
+  --source docker \
+  --image alpine:3.18 \
+  --socket /var/run/docker.sock \
+  -o table
+```
+
 ## 命令行使用说明
+
+### 顶层命令
+
+入口定义见 [`cmd/command.go`](cmd/command.go:1)。
+
+`loupe` 顶层命令提供统一的全局选项：
+
+- `--debug`：开启 debug 日志输出。
+
+示例：
+
+```bash
+./loupe --debug scan -i alpine.tar -d vuln.db -o table
+```
 
 ### `loupe package`：构建软件清单
 
@@ -231,24 +287,38 @@ docker save alpine:3.18 -o alpine.tar
 
 功能：
 
-- 解析本地 OCI 镜像 tar；
+- 解析本地 OCI 镜像 tar 或本地 Docker 镜像；
 - 检测镜像 OS；
-- 解析包数据库（apk / dpkg 等），构建统一的包清单；
+- 解析包数据库（apk / dpkg / rpm 等），构建统一的包清单；
 - 以表格或 JSON 方式输出。
 
 常用参数（以当前实现为准）：
 
-- `-i, --input string`：必选，镜像 tar 文件路径；
-- `-o, --output string`：输出格式，`table`（默认）或 `json`。
+- `-i, --input string`：镜像 tar 文件路径（当 `--source=tar` 时必选）；
+- `-o, --output string`：输出格式，`table`（默认）或 `json`；
+- `-s, --source string`：镜像来源类型，`tar` 或 `docker`，默认 `tar`；
+- `-I, --image string`：Docker 镜像引用（当 `--source=docker` 时必选，例如 `nginx:latest`）；
+- `--socket string`：Docker socket 路径（默认通常为 `/var/run/docker.sock`）；
+- `--docker-mode string`：Docker 镜像解析模式：
+  - `tar`（默认）：先将镜像导出为临时 tar 再解析（更稳定，内存占用更可控）；
+  - `direct`：通过 Docker API 直接解析镜像层（大镜像时可能占用更多内存，不推荐在资源紧张环境中使用）。
 
 示例：
 
 ```bash
-# 表格查看软件清单
+# 表格查看软件清单（tar 模式）
 ./loupe package -i alpine.tar -o table
 
 # 以 JSON 形式输出，方便后处理
 ./loupe package -i alpine.tar -o json > inventory.json
+
+# 使用本地 Docker 镜像，并指定 direct 模式（示例）
+./loupe package \
+  --source docker \
+  --image alpine:3.18 \
+  --socket /var/run/docker.sock \
+  --docker-mode direct \
+  -o json > inventory.json
 ```
 
 ### `loupe scan`：漏洞扫描
@@ -262,18 +332,30 @@ docker save alpine:3.18 -o alpine.tar
 
 主要参数：
 
-- `-i, --input string`：必选，镜像 tar 文件路径；
+- `-i, --input string`：镜像 tar 文件路径（当 `--source=tar` 时必选）；
 - `-o, --output string`：输出格式，`table`（默认）或 `json`；
-- `-d, --database string`：SQLite 漏洞数据库路径（默认 `vuln.db`）。
+- `-d, --database string`：SQLite 漏洞数据库路径（默认 `vuln.db`）；
+- `-s, --source string`：镜像来源类型，`tar` 或 `docker`，默认 `tar`；
+- `-I, --image string`：Docker 镜像引用（当 `--source=docker` 时必选，例如 `nginx:latest`）；
+- `--socket string`：Docker socket 路径（默认通常为 `/var/run/docker.sock`）；
+- `--docker-mode string`：Docker 镜像解析模式，语义同 `loupe package`。
 
 示例：
 
 ```bash
-# 使用默认 vuln.db 扫描
+# 使用默认 vuln.db 扫描（tar 模式）
 ./loupe scan -i alpine.tar
 
 # 指定 DB 路径，并输出 JSON
 ./loupe scan -i alpine.tar -d data/vuln.db -o json
+
+# 使用本地 Docker 镜像进行扫描
+./loupe scan \
+  --source docker \
+  --image alpine:3.18 \
+  --socket /var/run/docker.sock \
+  -d vuln.db \
+  -o table
 ```
 
 根据 milestone 设计，后续版本还可以在 scan 命令中扩展：
@@ -294,6 +376,12 @@ docker save alpine:3.18 -o alpine.tar
 - `loupe vulndb fetch`：从指定数据源拉取漏洞数据并导入；
 - `loupe vulndb stats`：输出当前漏洞条目与受影响包条目统计。
 
+主要参数：
+
+- `-d, --database string`：SQLite 漏洞数据库路径（默认 `vuln.db`）；
+- `-s, --source string`：数据源标识（`nvd`、`alpine`、`debian`、`ubuntu` 等，具体以实现为准）；
+- `--skip-download`：跳过下载，只解析已有本地数据文件（适合预先同步数据的场景）。
+
 示例：
 
 ```bash
@@ -302,6 +390,12 @@ docker save alpine:3.18 -o alpine.tar
 
 # 从 Alpine 数据源拉取并导入
 ./loupe vulndb fetch --source alpine -d vuln.db
+
+# 从 NVD 数据源拉取并导入
+./loupe vulndb fetch --source nvd -d vuln.db
+
+# 从 Debian 数据源拉取并导入
+./loupe vulndb fetch --source debian -d vuln.db
 
 # 查看统计信息
 ./loupe vulndb stats -d vuln.db
@@ -328,16 +422,17 @@ docker save alpine:3.18 -o alpine.tar
 
 对应代码目录与类型可以在以下文件中找到：
 
-- provider 层：[`internal/provider/provider.go`](internal/provider/provider.go:1), [`internal/provider/tar.go`](internal/provider/tar.go:1)
+- provider 层：[`internal/provider/provider.go`](internal/provider/provider.go:1), [`internal/provider/tar.go`](internal/provider/tar.go:1), [`internal/provider/docker.go`](internal/provider/docker.go:1)
 - extract 层：[`internal/extract/fsview.go`](internal/extract/fsview.go:1), [`internal/extract/tarfs.go`](internal/extract/tarfs.go:1)
 - analyzer 层：
   - 通用接口：[`internal/analyzer/types.go`](internal/analyzer/types.go:1)
   - OS 检测与调度：[`internal/analyzer/analyzer.go`](internal/analyzer/analyzer.go:1)
   - Alpine：[`internal/analyzer/alpine.go`](internal/analyzer/alpine.go:1)
   - Debian：[`internal/analyzer/debian.go`](internal/analyzer/debian.go:1)
+  - RedHat：[`internal/analyzer/redhat.go`](internal/analyzer/redhat.go:1)
 - inventory 构建：[`internal/inventory/builder.go`](internal/inventory/builder.go:1), [`internal/inventory/types.go`](internal/inventory/types.go:1)
-- vulndb：[`internal/vulndb/vulndb.go`](internal/vulndb/vulndb.go:1), [`internal/vulndb/types.go`](internal/vulndb/types.go:1)
-- matcher：[`internal/matcher/matcher.go`](internal/matcher/matcher.go:1), [`internal/matcher/alpine.go`](internal/matcher/alpine.go:1), [`internal/matcher/debian.go`](internal/matcher/debian.go:1)
+- vulndb：[`internal/vulndb/vulndb.go`](internal/vulndb/vulndb.go:1), [`internal/vulndb/types.go`](internal/vulndb/types.go:1), [`internal/vulndb/gorm_logger.go`](internal/vulndb/gorm_logger.go:1)
+- matcher：[`internal/matcher/matcher.go`](internal/matcher/matcher.go:1), [`internal/matcher/alpine.go`](internal/matcher/alpine.go:1), [`internal/matcher/debian.go`](internal/matcher/debian.go:1), [`internal/matcher/redhat.go`](internal/matcher/redhat.go:1), [`internal/matcher/util.go`](internal/matcher/util.go:1)
 - report：[`internal/report/report.go`](internal/report/report.go:1), [`internal/report/json.go`](internal/report/json.go:1), [`internal/report/table.go`](internal/report/table.go:1), [`internal/report/types.go`](internal/report/types.go:1)
 - CLI 编排：[`cmd/command.go`](cmd/command.go:1), [`cmd/package.go`](cmd/package.go:1), [`cmd/scan.go`](cmd/scan.go:1), [`cmd/vulndb.go`](cmd/vulndb.go:1)
 
@@ -345,7 +440,7 @@ docker save alpine:3.18 -o alpine.tar
 
 ```mermaid
 flowchart LR
-    A[输入 OCI 镜像 tar 文件] --> B[provider 解析镜像层]
+    A[输入 OCI 镜像 tar 文件或本地 Docker 镜像] --> B[provider 解析镜像层]
     B --> C[extract 合成文件系统视图]
     C --> D[analyzer 检测 OS 并解析包数据库]
     D --> E[inventory 构建统一软件清单]
@@ -366,20 +461,22 @@ flowchart LR
 - Alpine 漏洞扫描闭环：[`docs/milestone/phase-2.md`](docs/milestone/phase-2.md:1)
 - Debian 支持：[`docs/milestone/phase-3.md`](docs/milestone/phase-3.md:1)
 - Ubuntu 支持：[`docs/milestone/phase-4.md`](docs/milestone/phase-4.md:1)
+- RedHat 与扩展特性：[`docs/milestone/phase-5.md`](docs/milestone/phase-5.md:1)
 
 你可以将这些阶段理解为：
 
 - 阶段 0：能看清镜像里有什么软件；
 - 阶段 1：本地有一份可查询的漏洞“知识库”；
 - 阶段 2：能把软件清单与漏洞知识库连起来，完成扫描；
-- 阶段 3/4：把这种能力扩展到 Debian 与 Ubuntu。
+- 阶段 3/4：把这种能力扩展到 Debian 与 Ubuntu；
+- 阶段 5：面向 RedHat 系和更多生态进行扩展。
 
 ## 限制与已知问题
 
 为了设定合理预期，当前版本存在以下限制：
 
-- 仅支持离线镜像 tar，不支持直接连接 Docker 守护进程或容器运行时；
-- 发行版支持范围以 Alpine/Debian/Ubuntu 为主，其他发行版暂不支持；
+- 仅支持离线镜像 tar 或本地 Docker 镜像，不支持直接连接远程 registry 进行扫描；
+- 发行版支持范围以 Alpine/Debian/Ubuntu/部分 RedHat 系为主，其他发行版暂不支持；
 - 部分数据源格式调整或网络异常可能导致 `vulndb fetch` 失败，需要根据错误提示检查网络或更新版本；
 - 首次拉取 NVD 以及体量较大的数据源时，可能耗时较长且占用一定磁盘空间；
 - 版本约束解析采用尽量贴近各发行版语义的实现，但在复杂边界场景下可能采用“保守匹配”（宁可多报少漏）。
@@ -398,9 +495,13 @@ flowchart LR
 # 运行基础测试
 go test ./...
 
-# 运行示例命令（确保准备好测试用 tar 与 vuln.db）
+# 运行示例命令（确保准备好测试用 tar、vuln.db 以及 Docker 环境）
 ./loupe package -i testdata/alpine.tar -o table
 ./loupe scan -i testdata/alpine.tar -d vuln.db -o table
+
+# 也可以直接使用 Docker 镜像进行快速验证（示例）
+./loupe package --source docker --image alpine:3.18 --socket /var/run/docker.sock -o table
+./loupe scan --source docker --image alpine:3.18 --socket /var/run/docker.sock -d vuln.db -o table
 ```
 
 更多详细的技术设计与后续规划，建议直接阅读 milestone 文档与对应内部包的代码注释。
