@@ -41,7 +41,7 @@ further processing.`,
 				if imageTarFile == "" {
 					return fmt.Errorf("input tar file is required, please specify with -i or --input")
 				}
-			case common.ImageSourceTypeDocker:
+			case common.ImageSourceTypeDocker, common.ImageSourceTypeContainerd:
 				// docker.sock 模式，要求 image 引用
 				if imageRef == "" {
 					return fmt.Errorf("image is required for docker source, please specify with --image")
@@ -73,7 +73,7 @@ further processing.`,
 	osPkgCmd.Flags().StringVarP(&imageSource, "source", "s", common.ImageSourceTypeTar, "image source type: tar (local tar file) or docker (local docker image via docker.sock)")
 	osPkgCmd.Flags().StringVarP(&imageRef, "image", "I", "", "image reference for docker source, e.g. nginx:latest or nginx@sha256:...")
 	osPkgCmd.Flags().StringVar(&runtimeSocket, "socket", "", "path to docker.sock for docker image source (optional, e.g. /var/run/docker.sock)")
-	osPkgCmd.Flags().StringVar(&pkgDockerMode, "docker-mode", "tar", "docker image parse mode when using --source=docker: tar (export to temp tar then parse) or direct (parse via Docker API without temp tar, not recommended for very large images due to high memory usage)")
+	osPkgCmd.Flags().StringVarP(&pkgDockerMode, "docker-mode", "m", "tar", "docker image parse mode when using --source=docker: tar (export to temp tar then parse) or direct (parse via Docker API without temp tar, not recommended for very large images due to high memory usage)")
 
 	return osPkgCmd
 }

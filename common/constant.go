@@ -6,8 +6,9 @@ const (
 )
 
 const (
-	ImageSourceTypeTar    = "tar"
-	ImageSourceTypeDocker = "docker"
+	ImageSourceTypeTar        = "tar"
+	ImageSourceTypeDocker     = "docker"
+	ImageSourceTypeContainerd = "containerd"
 )
 
 const (
