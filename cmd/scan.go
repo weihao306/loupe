@@ -40,13 +40,13 @@ further processing.`,
 				if imageTarFile == "" {
 					return fmt.Errorf("input tar file is required, please specify with -i or --input")
 				}
-			case common.ImageSourceTypeDocker:
+			case common.ImageSourceTypeDocker, common.ImageSourceTypeContainerd:
 				// docker.sock 模式，要求 image 引用
 				if imageRef == "" {
-					return fmt.Errorf("image is required for docker source, please specify with --image")
+					return fmt.Errorf("image is required for docker/containerd source, please specify with --image")
 				}
 			default:
-				return fmt.Errorf("unsupported image source type: %s (supported: tar, docker)", imageSource)
+				return fmt.Errorf("unsupported image source type: %s (supported: tar, docker, containerd)", imageSource)
 			}
 
 			req := &app.ScanRequest{
@@ -75,7 +75,7 @@ further processing.`,
 	scanCmd.Flags().StringVarP(&imageSource, "source", "s", common.ImageSourceTypeTar, "image source type: tar (local tar file) or docker (local docker image via docker.sock)")
 	scanCmd.Flags().StringVarP(&imageRef, "image", "I", "", "image reference for docker source, e.g. nginx:latest or nginx@sha256:...")
 	scanCmd.Flags().StringVar(&runtimeSocket, "socket", "", "path to docker.sock for docker image source (optional, e.g. /var/run/docker.sock)")
-	scanCmd.Flags().StringVar(&scanDockerMode, "docker-mode", "tar", "docker image parse mode when using --source=docker: tar (export to temp tar then parse) or direct (parse via Docker API without temp tar, not recommended for very large images due to high memory usage)")
+	scanCmd.Flags().StringVarP(&scanDockerMode, "parse-mode", "m", "tar", "image parse mode when using --source=docker/containerd: tar (export to temp tar then parse) or direct (parse via Docker API without temp tar, not recommended for very large images due to high memory usage)")
 
 	return scanCmd
 }

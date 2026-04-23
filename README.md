@@ -86,6 +86,14 @@ common/                     # 常量与公共枚举（OS family、数据源标�
 - 暂不支持：
   - 直接从远程 registry 拉取镜像（需要用户先导出 tar，或由 Docker 本地已有镜像）。
 
+#### Docker API 兼容性
+
+当前使用的 Docker API（moby/moby client v0.4.0）适配的 Docker 服务版本范围为：最小支持 API 版本 1.40（对应 Docker 19.03），最大支持 API 版本 1.54（对应较新的 Docker 版本，如 Docker 30+）。客户端会自动进行 API 版本协商，向下兼容到 Docker 19.03 及以上版本。
+
+#### Containerd API 兼容性
+
+当前使用的 containerd API（containerd client v1.7.31）适配的 containerd 服务版本范围为：最小支持服务器版本 1.6，最大支持服务器版本为最新版本（包括 2.x 系列）。客户端会自动进行 API 版本协商，向后兼容到 containerd 1.6 及以上版本。API 版本保持在 1.x 以确保向后兼容性。
+
 ### 支持的 OS 与包管理器
 
 根据当前代码与 milestone 设计，loupe 目标支持：
@@ -136,6 +144,7 @@ common/                     # 常量与公共枚举（OS family、数据源标�
 - Go 版本：参考 [`go.mod`](go.mod:1) 中的 `go` 版本（推荐使用当前主流稳定版本，如 Go 1.21+）；
 - 操作系统：Linux / macOS（其他平台视 Go 支持情况而定）；
 - Docker：如果需要使用 Docker 镜像扫描能力，需要本地 Docker 环境并具备访问 docker.sock 的权限。
+- containerd：如果需要使用 containerd 镜像扫描能力，需要本机运行 containerd 并具备访问 containerd.sock 的权限（默认 `/run/containerd/containerd.sock`），并确保目标镜像已存在于本地 containerd 中。
 
 ### 从源码编译
 
@@ -237,7 +246,30 @@ docker pull alpine:3.18
 - `--source`：镜像来源类型，`tar`（默认）或 `docker`；
 - `--image`：Docker 镜像引用，例如 `nginx:latest` 或 `nginx@sha256:...`；
 - `--socket`：Docker 守护进程 Unix socket 路径（默认通常为 `/var/run/docker.sock`）；
-- `--docker-mode`：Docker 镜像解析模式，`tar` 或 `direct`（见下文）。
+- `--parse-mode`：Docker 镜像解析模式，`tar` 或 `direct`（见下文）。
+
+#### 3.3 使用本地 containerd 镜像
+
+`scan` 也支持直接从本地 containerd 读取镜像（无需事先导出 tar）。
+
+```bash
+./loupe scan \
+  --source containerd \
+  --image docker.io/library/alpine:3.18 \
+  --socket /run/containerd/containerd.sock \
+  -d vuln.db \
+  -o table
+```
+
+- `--source`：`containerd`；
+- `--image`：镜像引用（通常为完整引用，例如 `docker.io/library/alpine:3.18`）；
+- `--socket`：containerd socket 路径（默认通常为 `/run/containerd/containerd.sock`）；
+- `--parse-mode`：复用同一个参数名作为运行模式选择（`tar` 或 `direct`）。
+
+说明：
+
+- `tar`：通过 containerd 导出镜像为 tar，再按 tar 方式解析；
+- `direct`：通过 containerd content store 按需读取 layer blob（更接近流式读取，适合大镜像/资源受限场景）。
 
 ### 4. 仅生成软件清单（不做漏洞匹配）
 
@@ -264,6 +296,18 @@ docker pull alpine:3.18
   --socket /var/run/docker.sock \
   -o table
 ```
+
+#### 4.3 使用本地 containerd 镜像
+
+```bash
+./loupe package \
+  --source containerd \
+  --image docker.io/library/alpine:3.18 \
+  --socket /run/containerd/containerd.sock \
+  -o table
+```
+
+同样支持 `--docker-mode tar|direct` 选择解析模式。
 
 ## 命令行使用说明
 
@@ -296,10 +340,12 @@ docker pull alpine:3.18
 
 - `-i, --input string`：镜像 tar 文件路径（当 `--source=tar` 时必选）；
 - `-o, --output string`：输出格式，`table`（默认）或 `json`；
-- `-s, --source string`：镜像来源类型，`tar` 或 `docker`，默认 `tar`；
-- `-I, --image string`：Docker 镜像引用（当 `--source=docker` 时必选，例如 `nginx:latest`）；
-- `--socket string`：Docker socket 路径（默认通常为 `/var/run/docker.sock`）；
-- `--docker-mode string`：Docker 镜像解析模式：
+- `-s, --source string`：镜像来源类型，`tar`（默认）、`docker` 或 `containerd`；
+- `-I, --image string`：镜像引用（当 `--source=docker|containerd` 时必选，例如 `nginx:latest` 或 `docker.io/library/nginx:latest`）；
+- `--socket string`：runtime socket 路径：
+  - Docker：默认通常为 `/var/run/docker.sock`
+  - containerd：默认通常为 `/run/containerd/containerd.sock`
+- `--docker-mode string`：镜像解析模式（对 docker/containerd 均适用）：
   - `tar`（默认）：先将镜像导出为临时 tar 再解析（更稳定，内存占用更可控）；
   - `direct`：通过 Docker API 直接解析镜像层（大镜像时可能占用更多内存，不推荐在资源紧张环境中使用）。
 
@@ -319,6 +365,14 @@ docker pull alpine:3.18
   --socket /var/run/docker.sock \
   --docker-mode direct \
   -o json > inventory.json
+
+# 使用本地 containerd 镜像，并指定 direct 模式（示例）
+./loupe package \
+  --source containerd \
+  --image docker.io/library/alpine:3.18 \
+  --socket /run/containerd/containerd.sock \
+  --docker-mode direct \
+  -o json > inventory.json
 ```
 
 ### `loupe scan`：漏洞扫描
@@ -335,10 +389,12 @@ docker pull alpine:3.18
 - `-i, --input string`：镜像 tar 文件路径（当 `--source=tar` 时必选）；
 - `-o, --output string`：输出格式，`table`（默认）或 `json`；
 - `-d, --database string`：SQLite 漏洞数据库路径（默认 `vuln.db`）；
-- `-s, --source string`：镜像来源类型，`tar` 或 `docker`，默认 `tar`；
-- `-I, --image string`：Docker 镜像引用（当 `--source=docker` 时必选，例如 `nginx:latest`）；
-- `--socket string`：Docker socket 路径（默认通常为 `/var/run/docker.sock`）；
-- `--docker-mode string`：Docker 镜像解析模式，语义同 `loupe package`。
+- `-s, --source string`：镜像来源类型，`tar`（默认）、`docker` 或 `containerd`；
+- `-I, --image string`：镜像引用（当 `--source=docker|containerd` 时必选）；
+- `--socket string`：runtime socket 路径：
+  - Docker：默认通常为 `/var/run/docker.sock`
+  - containerd：默认通常为 `/run/containerd/containerd.sock`
+- `--docker-mode string`：镜像解析模式，语义同 `loupe package`（对 docker/containerd 均适用）。
 
 示例：
 
@@ -354,6 +410,14 @@ docker pull alpine:3.18
   --source docker \
   --image alpine:3.18 \
   --socket /var/run/docker.sock \
+  -d vuln.db \
+  -o table
+
+# 使用本地 containerd 镜像进行扫描
+./loupe scan \
+  --source containerd \
+  --image docker.io/library/alpine:3.18 \
+  --socket /run/containerd/containerd.sock \
   -d vuln.db \
   -o table
 ```
