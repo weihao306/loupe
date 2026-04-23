@@ -13,19 +13,28 @@ type PackagesRequest struct {
 	ImageSourceType string
 	ImageTarFile    string
 	ReportFormat    string
+
+	// 基于 docker.sock 的镜像来源参数
+	ImageRef      string
+	RuntimeSocket string
+	RunMode       string // "tar"（默认）或 "direct"，用于区分 docker.sock 解析模式
 }
 
-type PackagesService struct {
-}
+type PackagesService struct{}
 
 func NewPackagesService() *PackagesService {
 	return &PackagesService{}
 }
 
 func (s *PackagesService) Run(req *PackagesRequest) error {
-	img, err := provider.NewImageProvider(req.ImageSourceType, provider.Args{TarPath: req.ImageTarFile})
+	img, err := provider.NewImageProvider(req.ImageSourceType, provider.Args{
+		TarPath:  req.ImageTarFile,
+		ImageRef: req.ImageRef,
+		Socket:   req.RuntimeSocket,
+		RunMode:  req.RunMode,
+	})
 	if err != nil {
-		return fmt.Errorf("failed to read image: %w", err)
+		return err
 	}
 
 	fsView, err := extract.NewFsView(req.ImageSourceType, extract.Args{ImageProvider: img})
@@ -38,11 +47,11 @@ func (s *PackagesService) Run(req *PackagesRequest) error {
 	if err != nil {
 		return err
 	}
-	report, err := report.NewReporter(req.ReportFormat, report.Args{Inv: inv})
+	rpt, err := report.NewReporter(req.ReportFormat, report.Args{Inv: inv})
 	if err != nil {
 		return err
 	}
-	if err := report.InvRender(os.Stdout); err != nil {
+	if err := rpt.InvRender(os.Stdout); err != nil {
 		return fmt.Errorf("render inventory report failed: %w", err)
 	}
 

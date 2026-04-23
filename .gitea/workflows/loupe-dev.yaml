@@ -10,7 +10,7 @@ on:
 
 jobs:
   loupe:
-    runs-on: [ubuntu-x86_64]
+    runs-on: [opensuse-x86_64]
 
     steps:
       - name: Check out repository code
@@ -19,15 +19,13 @@ jobs:
       - name: Install Go toolchain and deps
         run: |
           set -e
-          apt-get update
-          apt-get install -y wget git ca-certificates build-essential golang-go curl
-
-      - name: Show Go version
-        run: |
-          go version
+          zypper --non-interactive refresh
+          zypper --non-interactive install -y wget git ca-certificates gcc go curl
 
       - name: Build and Test
         run: |
+          go env -w GO111MODULE=on
+          go env -w GOPROXY=https://goproxy.cn,direct
           set -e
           mkdir dist
           go vet ./...

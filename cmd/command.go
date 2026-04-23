@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"loupe/common"
 	"loupe/internal/logger"
 	"strings"
 
@@ -15,15 +16,15 @@ var (
 		Long:  `Loupe is a static analysis toolkit for container images.`,
 	}
 	// Global flags shared by subcommands
-	// Phase 0: packages command
-	imageTarFile string // 输入的 OCI 镜像 tar 文件路径（本地文件系统）
-	reportFormat string // 软件包清单输出格式（json/table）
+	imageTarFile  string // 输入的 OCI 镜像 tar 文件路径（本地文件系统）
+	reportFormat  string // 软件包清单输出格式（json/table）
+	imageSource   string // 镜像来源类型：tar 或 docker
+	imageRef      string // 镜像引用：image:tag 或 image@digest
+	runtimeSocket string // docker.sock/containerd.sock 路径
 
 	// 全局 debug 开关（通过 flag 控制）
 	debug bool
 )
-
-const versions = "0.4.0"
 
 func Execute() error {
 	// 根命令统一处理 logger 初始化（含 --debug 开关）
@@ -46,7 +47,7 @@ func Execute() error {
 		Short: "Print version information and quit",
 		Args:  NoArgs,
 		Run: func(cmd *cobra.Command, args []string) {
-			fmt.Println(versions)
+			fmt.Println(common.Version)
 		},
 	}
 
