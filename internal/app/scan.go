@@ -23,6 +23,7 @@ type ScanRequest struct {
 	ImageRef     string
 	DockerSocket string
 	RunMode      string
+	Namespace    string // containerd namespace
 }
 
 type ScanService struct {
@@ -52,6 +53,7 @@ func (s *ScanService) Scan(req *ScanRequest) error {
 		ImageRef: req.ImageRef,
 		Socket:   req.DockerSocket,
 		RunMode:  req.RunMode,
+		Namespace: req.Namespace,
 	})
 	if err != nil {
 		return err

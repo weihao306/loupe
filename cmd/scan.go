@@ -19,16 +19,25 @@ func scanCmd() *cobra.Command {
 vulnerabilities found in the image layers.
 
 Supported image sources:
-   - tar:    analyze a local OCI image tar file (saved by tools like "docker save")
-   - docker: analyze an image managed by the local Docker daemon via docker.sock
+    - tar:    analyze a local OCI image tar file (saved by tools like "docker save")
+    - docker: analyze an image managed by the local Docker daemon via docker.sock
+    - containerd: analyze an image managed by the local containerd daemon via containerd.sock
 
 For tar mode (default):
-   - specify local image tar with -i, --input
+    - specify local image tar with -i, --input
 
 For docker mode:
-   - set --source=docker
-   - specify image reference with --image (e.g. nginx:latest or nginx@sha256:...)
-   - optionally override docker.sock path with --socket
+    - set --source=docker
+    - specify image reference with --image (e.g. nginx:latest or nginx@sha256:...)
+    - optionally override docker.sock path with --socket
+    - optionally choose docker parse mode via --run-mode ("tar" or "direct")
+
+For containerd mode:
+    - set --source=containerd
+    - specify image reference with --image (e.g. nginx:latest or nginx@sha256:...)
+    - optionally override containerd.sock path with --socket
+    - optionally specify namespace with --namespace (defaults to "default")
+    - optionally choose containerd parse mode via --run-mode ("tar" or "direct")
 
 The analysis result can be rendered as a human‑readable table or as JSON for
 further processing.`,
@@ -57,6 +66,7 @@ further processing.`,
 				ImageRef:        imageRef,
 				DockerSocket:    runtimeSocket,
 				RunMode:         scanDockerMode,
+				Namespace:       containerdNamespace,
 			}
 			scanService := app.NewScanService()
 			if err := scanService.Scan(req); err != nil {
@@ -71,11 +81,11 @@ further processing.`,
 	scanCmd.Flags().StringVarP(&imageTarFile, "input", "i", "", "path to local OCI/OCI-like image tar file")
 	scanCmd.Flags().StringVarP(&reportFormat, "output", "o", "table", "output format: table or json")
 	scanCmd.Flags().StringVarP(&dbPath, "database", "d", "vuln.db", "path to SQLite file used to store vulnerability data")
-	// 新增镜像来源相关参数（与 package 命令保持对齐）
 	scanCmd.Flags().StringVarP(&imageSource, "source", "s", common.ImageSourceTypeTar, "image source type: tar (local tar file) or docker (local docker image via docker.sock)")
 	scanCmd.Flags().StringVarP(&imageRef, "image", "I", "", "image reference for docker source, e.g. nginx:latest or nginx@sha256:...")
 	scanCmd.Flags().StringVar(&runtimeSocket, "socket", "", "path to docker.sock for docker image source (optional, e.g. /var/run/docker.sock)")
 	scanCmd.Flags().StringVarP(&scanDockerMode, "parse-mode", "m", "tar", "image parse mode when using --source=docker/containerd: tar (export to temp tar then parse) or direct (parse via Docker API without temp tar, not recommended for very large images due to high memory usage)")
+	scanCmd.Flags().StringVarP(&containerdNamespace, "namespace", "n", "", "containerd namespace (optional, defaults to 'default' for containerd source)")
 
 	return scanCmd
 }
