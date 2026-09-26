@@ -1,4 +1,4 @@
-name: loupe-ci
+name: loupe-dev
 
 on:
   push:
@@ -10,7 +10,7 @@ on:
 
 jobs:
   loupe:
-    runs-on: [opensuse-x86_64]
+    runs-on: [alpine-latest]
 
     steps:
       - name: Check out repository code
@@ -19,88 +19,15 @@ jobs:
       - name: Install Go toolchain and deps
         run: |
           set -e
-          zypper --non-interactive refresh
-          zypper --non-interactive install -y wget git ca-certificates gcc go curl
+          apk add wget git ca-certificates gcc go curl
 
       - name: Build and Test
         run: |
           go env -w GO111MODULE=on
           go env -w GOPROXY=https://goproxy.cn,direct
           set -e
-          mkdir dist
           go vet ./...
           go test ./...
           go test -tags=integration ./...
-          # 假设 main.go 输出二进制名为 loupe
-          GOOS=linux GOARCH=amd64 go build -o dist/loupe-linux-amd64 
-          GOOS=linux GOARCH=arm64 go build -o dist/loupe-linux-arm64 
+          go build -o loupe .
 
-      - name: Upload Gitea Packages
-        if: ${{ gitea.ref_type == 'tag' }}
-        env:
-          GITEA_BASE_URL: "${{ vars.BASE_URL }}"
-          GITEA_OWNER: "${{ vars.OWNER }}"
-          GITEA_REPO: "loupe"
-          GITEA_TOKEN: "${{ secrets.PKG_TOKEN }}"
-          GITEA_TAG: "${{ gitea.ref_type == 'tag' && gitea.ref_name || '' }}"
-          GITEA_COMMIT: "${{ gitea.sha }}"
-        run: |
-          set -e
-
-          # 选择版本号：优先 tag, 其次提交哈希
-          VERSION="${GITEA_TAG:-${GITEA_COMMIT:-dev}}"
-          echo "Using package version: ${VERSION}"
-
-          upload_with_retry() {
-            local file="$1"
-            local filename
-            filename=$(basename "$file")
-
-            echo "Uploading ${filename} to ${GITEA_BASE_URL} ..."
-
-            # 重试机制：最多 5 次，每次失败后指数退避
-            local max_retries=5
-            local attempt=1
-            local backoff=5
-
-            while [ "$attempt" -le "$max_retries" ]; do
-              echo "Attempt ${attempt}/${max_retries} for ${filename} (backoff=${backoff}s)"
-
-              # 使用 --retry / --retry-delay 让 curl 自身也做一些重试（主要针对网络错误）
-              HTTP_CODE=$(curl -sS -w "%{http_code}" -o /tmp/curl_upload_response \
-                --connect-timeout 10 \
-                --max-time 600 \
-                --retry 3 \
-                --retry-delay 2 \
-                -H "Authorization: token ${GITEA_TOKEN}" \
-                -T "$file" \
-                "${GITEA_BASE_URL}/api/packages/${GITEA_OWNER}/generic/${GITEA_REPO}/${VERSION}/${filename}" || echo "000")
-
-              echo "curl http_code=${HTTP_CODE}"
-              echo "Response body:"
-              cat /tmp/curl_upload_response || true
-
-              if [ "${HTTP_CODE}" -ge 200 ] && [ "${HTTP_CODE}" -lt 300 ]; then
-                echo "Upload ${filename} succeeded."
-                return 0
-              fi
-
-              # 524/5xx 视为服务器/网关问题，触发重试
-              if [ "${HTTP_CODE}" -eq 524 ] || [ "${HTTP_CODE}" -ge 500 ]; then
-                echo "Server/Proxy error (code=${HTTP_CODE}) when uploading ${filename}, will retry after ${backoff}s" >&2
-                sleep "${backoff}"
-                backoff=$((backoff * 2))
-                attempt=$((attempt + 1))
-                continue
-              fi
-
-              echo "Upload ${filename} failed with http_code=${HTTP_CODE}, not retrying further." >&2
-              return 1
-            done
-
-            echo "Upload ${filename} failed after ${max_retries} attempts." >&2
-            return 1
-          }
-
-          upload_with_retry dist/loupe-linux-amd64
-          upload_with_retry dist/loupe-linux-arm64
