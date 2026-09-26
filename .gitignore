@@ -20,5 +20,5 @@ logs/
 #vendor/
 
 # ide configure
-.kilocode/
+.kilocode*
 .roo*

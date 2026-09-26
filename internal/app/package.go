@@ -18,6 +18,7 @@ type PackagesRequest struct {
 	ImageRef      string
 	RuntimeSocket string
 	RunMode       string // "tar"（默认）或 "direct"，用于区分 docker.sock 解析模式
+	Namespace     string // containerd namespace
 }
 
 type PackagesService struct{}
@@ -32,6 +33,7 @@ func (s *PackagesService) Run(req *PackagesRequest) error {
 		ImageRef: req.ImageRef,
 		Socket:   req.RuntimeSocket,
 		RunMode:  req.RunMode,
+		Namespace: req.Namespace,
 	})
 	if err != nil {
 		return err

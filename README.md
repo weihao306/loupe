@@ -78,8 +78,9 @@ common/                     # 常量与公共枚举（OS family、数据源标�
 ### 输入镜像类型
 
 - 支持：
-  - 本地 OCI 镜像 tar 文件；
+  - 本地 OCI 镜像 tar 文件（同时支持 OCI layout `index.json` 和 Docker layout `manifest.json`）；
   - 本地 Docker 镜像（通过 docker.sock 访问）；
+  - 本地 containerd 镜像（通过 containerd.sock 访问）；
   - 典型获取方式：
     - `docker pull alpine:3.18`
     - `docker save alpine:3.18 -o alpine.tar`
@@ -99,14 +100,14 @@ common/                     # 常量与公共枚举（OS family、数据源标�
 根据当前代码与 milestone 设计，loupe 目标支持：
 
 - OS family：
-  - Alpine
-  - Debian
-  - Ubuntu
-  - RedHat 系（在部分组件中已有初步支持）
+  - Alpine（apk）
+  - Debian（dpkg）
+  - Ubuntu（dpkg）
+  - RedHat 系（rpm）：RHEL / CentOS / Rocky Linux / AlmaLinux
 - 包管理器：
   - Alpine：apk
   - Debian/Ubuntu：dpkg（deb）
-  - RedHat 系：rpm（匹配器与分析器会逐步增强）
+  - RedHat 系：rpm（含 RHEL / CentOS / Rocky / AlmaLinux）
 
 不同发行版的支持程度以 `docs/milestone` 中各阶段说明为准，项目会按阶段逐步增强：
 
@@ -115,7 +116,7 @@ common/                     # 常量与公共枚举（OS family、数据源标�
 - 阶段 2：Alpine 漏洞扫描闭环；
 - 阶段 3：Debian 支持；
 - 阶段 4：Ubuntu 支持；
-- 阶段 5：RedHat 系支持与更多特性。
+- 阶段 5：RedHat 系支持与更多特性（已实现 RHEL / CentOS / Rocky / AlmaLinux 的软件清单与漏洞扫描）。
 
 ### 支持的数据源
 
@@ -126,6 +127,33 @@ common/                     # 常量与公共枚举（OS family、数据源标�
 - Debian security-tracker：[`internal/fetcher/debian.go`](internal/fetcher/debian.go:1)
 - Ubuntu：[`internal/fetcher/ubuntu.go`](internal/fetcher/ubuntu.go:1)
 - 统一 fetcher 抽象与工厂：[`internal/fetcher/fetcher.go`](internal/fetcher/fetcher.go:1)
+
+各数据源覆盖的发行版版本：
+
+**Debian 版本覆盖：**
+
+| Codename | Version |
+|----------|---------|
+| duke    | 15      |
+| forky   | 14      |
+| trixie  | 13      |
+| bookworm | 12     |
+| bullseye | 11     |
+| buster  | 10      |
+| stretch | 9       |
+| jessie  | 8       |
+
+**Ubuntu 版本覆盖：**
+
+| Codename | Version |
+|----------|---------|
+| noble | 24.04 |
+| jammy | 22.04 |
+| focal | 20.04 |
+| bionic | 18.04 |
+| xenial | 16.04 |
+
+Alpine 数据源会自动发现所有支持版本的安全公告，并通过 ETag/If-Modified-Since 实现增量更新。
 
 ### 目前不支持的能力
 
@@ -243,10 +271,10 @@ docker pull alpine:3.18
   -o table
 ```
 
-- `--source`：镜像来源类型，`tar`（默认）或 `docker`；
+- `--source`（`-s`）：镜像来源类型，`tar`（默认）、`docker` 或 `containerd`；
 - `--image`：Docker 镜像引用，例如 `nginx:latest` 或 `nginx@sha256:...`；
 - `--socket`：Docker 守护进程 Unix socket 路径（默认通常为 `/var/run/docker.sock`）；
-- `--parse-mode`：Docker 镜像解析模式，`tar` 或 `direct`（见下文）。
+- `--parse-mode` (`-m`)：Docker 镜像解析模式，`tar` 或 `direct`（见下文）。
 
 #### 3.3 使用本地 containerd 镜像
 
@@ -264,7 +292,8 @@ docker pull alpine:3.18
 - `--source`：`containerd`；
 - `--image`：镜像引用（通常为完整引用，例如 `docker.io/library/alpine:3.18`）；
 - `--socket`：containerd socket 路径（默认通常为 `/run/containerd/containerd.sock`）；
-- `--parse-mode`：复用同一个参数名作为运行模式选择（`tar` 或 `direct`）。
+- `--parse-mode`（`-m`）：复用同一个参数名作为运行模式选择（`tar` 或 `direct`）。
+- `--namespace`（`-n`）：containerd namespace（默认 `default`）。
 
 说明：
 
@@ -307,7 +336,7 @@ docker pull alpine:3.18
   -o table
 ```
 
-同样支持 `--docker-mode tar|direct` 选择解析模式。
+同样支持 `--parse-mode tar|direct`（short: `-m`）选择解析模式，`--namespace`（short: `-n`）指定 containerd namespace（默认 `default`）。
 
 ## 命令行使用说明
 
@@ -317,12 +346,20 @@ docker pull alpine:3.18
 
 `loupe` 顶层命令提供统一的全局选项：
 
-- `--debug`：开启 debug 日志输出。
+- `--debug`：开启 debug 日志输出（debug 日志同时写入 `./logs/loupe.log`）。
 
 示例：
 
 ```bash
 ./loupe --debug scan -i alpine.tar -d vuln.db -o table
+```
+
+### `loupe version`：查看版本
+
+输出当前 loupe 版本号。
+
+```bash
+./loupe version
 ```
 
 ### `loupe package`：构建软件清单
@@ -345,9 +382,10 @@ docker pull alpine:3.18
 - `--socket string`：runtime socket 路径：
   - Docker：默认通常为 `/var/run/docker.sock`
   - containerd：默认通常为 `/run/containerd/containerd.sock`
-- `--docker-mode string`：镜像解析模式（对 docker/containerd 均适用）：
+- `-m, --parse-mode string`：镜像解析模式（对 docker/containerd 均适用）：
   - `tar`（默认）：先将镜像导出为临时 tar 再解析（更稳定，内存占用更可控）；
   - `direct`：通过 Docker API 直接解析镜像层（大镜像时可能占用更多内存，不推荐在资源紧张环境中使用）。
+- `-n, --namespace string`：containerd namespace（默认 `default`，仅对 containerd 有效）。
 
 示例：
 
@@ -363,7 +401,7 @@ docker pull alpine:3.18
   --source docker \
   --image alpine:3.18 \
   --socket /var/run/docker.sock \
-  --docker-mode direct \
+  --parse-mode direct \
   -o json > inventory.json
 
 # 使用本地 containerd 镜像，并指定 direct 模式（示例）
@@ -371,7 +409,7 @@ docker pull alpine:3.18
   --source containerd \
   --image docker.io/library/alpine:3.18 \
   --socket /run/containerd/containerd.sock \
-  --docker-mode direct \
+  --parse-mode direct \
   -o json > inventory.json
 ```
 
@@ -394,7 +432,8 @@ docker pull alpine:3.18
 - `--socket string`：runtime socket 路径：
   - Docker：默认通常为 `/var/run/docker.sock`
   - containerd：默认通常为 `/run/containerd/containerd.sock`
-- `--docker-mode string`：镜像解析模式，语义同 `loupe package`（对 docker/containerd 均适用）。
+- `-m, --parse-mode string`：镜像解析模式，语义同 `loupe package`（对 docker/containerd 均适用）。
+- `-n, --namespace string`：containerd namespace（默认 `default`，仅对 containerd 有效）。
 
 示例：
 
@@ -445,6 +484,13 @@ docker pull alpine:3.18
 - `-d, --database string`：SQLite 漏洞数据库路径（默认 `vuln.db`）；
 - `-s, --source string`：数据源标识（`nvd`、`alpine`、`debian`、`ubuntu` 等，具体以实现为准）；
 - `--skip-download`：跳过下载，只解析已有本地数据文件（适合预先同步数据的场景）。
+
+> 各数据源的下载文件存放路径：
+>
+> - Alpine：无本地缓存，内存中处理
+> - NVD：`./data/nvd/`
+> - Debian：`./data/debian/`
+> - Ubuntu：`./data/ubuntu/`
 
 示例：
 
@@ -539,8 +585,8 @@ flowchart LR
 
 为了设定合理预期，当前版本存在以下限制：
 
-- 仅支持离线镜像 tar 或本地 Docker 镜像，不支持直接连接远程 registry 进行扫描；
-- 发行版支持范围以 Alpine/Debian/Ubuntu/部分 RedHat 系为主，其他发行版暂不支持；
+- 仅支持本地 OCI 镜像 tar 文件或本地 Docker / containerd 镜像，不支持直接连接远程 registry 进行扫描；
+- 发行版支持范围以 Alpine / Debian / Ubuntu / RedHat 系（RHEL / CentOS / Rocky / AlmaLinux）为主，其他发行版暂不支持；
 - 部分数据源格式调整或网络异常可能导致 `vulndb fetch` 失败，需要根据错误提示检查网络或更新版本；
 - 首次拉取 NVD 以及体量较大的数据源时，可能耗时较长且占用一定磁盘空间；
 - 版本约束解析采用尽量贴近各发行版语义的实现，但在复杂边界场景下可能采用“保守匹配”（宁可多报少漏）。
