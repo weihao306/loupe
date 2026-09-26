@@ -3,6 +3,7 @@ package analyzer
 import (
 	"bufio"
 	"fmt"
+	"slices"
 	"strings"
 
 	"loupe/internal/extract"
@@ -73,13 +74,7 @@ func (a *dpkgAnalyzer) Analyze() (*PackageResult, error) {
 	}
 
 	isKeyIn := func(key string, candidates []string) bool {
-		key = strings.ToLower(key)
-		for _, c := range candidates {
-			if key == c {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(candidates, strings.ToLower(key))
 	}
 
 	for scanner.Scan() {
